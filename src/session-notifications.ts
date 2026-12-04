@@ -445,6 +445,8 @@ export class SessionNotificationService {
             completionWakeMessage: wakeMessage ?? dispatchRequest.wakeMessage
               ?? dispatchRequest.wakeMessageOnNotifySuccess ?? dispatchRequest.wakeMessageOnNotifyFailed,
             completionWakeSubmissionState: "unknown",
+            // A submission in flight has no typed pending cause until its outcome is known.
+            completionWakePendingReason: undefined,
             completionWakeSummaryFact: dispatchRequest.completionSummary ?? originalCompletionSummaryFact,
             completionWakeRoutedReply: routedReply ?? (
               resolveNotificationRoute(session)?.provider !== "webchat" && Boolean(resolveNotificationRoute(session))

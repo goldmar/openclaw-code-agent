@@ -88,28 +88,27 @@ export const wakeDeliveryExecutorInternals = {
   bindingRefusalRetryDelaysMs: BINDING_REFUSAL_RETRY_DELAYS_MS,
 };
 
-const BINDING_ADAPTER_UNAVAILABLE_MESSAGE = new RegExp(
-  "SessionBindingError: (?:Session binding owner changed for "
-  + "|Session binding adapter unavailable for "
-  + "|Generic conversation binding owners? (?:changed|is no longer available))",
-);
+/** The message OpenClaw 2026.12.x sends when explicit-origin preparation finds no current binding owner. */
+const BINDING_ADAPTER_UNAVAILABLE_MESSAGE = /^SessionBindingError: Session binding owner changed for \S+/;
 
 /**
  * True when the host refused `chat.send` because the session binding adapter
  * for the origin channel was not available (OpenClaw `SessionBindingError` code
- * `BINDING_ADAPTER_UNAVAILABLE`, sent as `INVALID_REQUEST`). The host raises it
- * while preparing the request, before the run is dispatched, and it records no
- * idempotency entry for it, so the same identity can be sent again.
+ * `BINDING_ADAPTER_UNAVAILABLE`). The host raises it while it prepares explicit
+ * origin targets, before the run is dispatched, answers `INVALID_REQUEST`, and
+ * records no idempotency entry, so the same identity can be sent again.
+ * Only a structured Gateway error with code `INVALID_REQUEST` qualifies: the
+ * CLI path reports a process exit code, and the same text under another code
+ * (for example `UNAVAILABLE` after input was committed) is not this refusal.
  */
-export function isBindingAdapterUnavailableRefusal(err: unknown, stderr?: string): boolean {
+export function isBindingAdapterUnavailableRefusal(err: unknown): boolean {
   const record = err && typeof err === "object" ? err as Record<string, unknown> : undefined;
   const code = record?.gatewayCode ?? record?.code;
-  // Ignore CLI exit codes; any other symbolic Gateway or system code is not this refusal.
-  if (typeof code === "string" && code !== "INVALID_REQUEST") return false;
+  if (code !== "INVALID_REQUEST") return false;
   const details = record?.details && typeof record.details === "object"
     ? record.details as Record<string, unknown> : undefined;
   if (details?.code === "BINDING_ADAPTER_UNAVAILABLE") return true;
-  return BINDING_ADAPTER_UNAVAILABLE_MESSAGE.test(`${errorMessage(err)}\n${stderr ?? ""}`);
+  return BINDING_ADAPTER_UNAVAILABLE_MESSAGE.test(errorMessage(err));
 }
 
 type RetryTimerEntry = {
@@ -122,6 +121,8 @@ export class WakeDeliveryExecutor {
   private orderedDispatches = new KeyedOperationQueue();
   private disposed = false;
   private readonly gatewayRequests = new Set<AbortController>();
+  /** Executions in a binding-refusal retry sequence, which has its own attempt bound. */
+  private readonly bindingRetries = new WeakSet<ExecuteOptions>();
 
   clearPendingRetries(): void {
     for (const entries of this.pendingRetryTimers.values()) {
@@ -205,6 +206,8 @@ export class WakeDeliveryExecutor {
       return;
     }
     const startedAt = Date.now();
+    const maxAttempts = this.bindingRetries.has(opts)
+      ? wakeDeliveryExecutorInternals.bindingRefusalRetryDelaysMs.length + 1 : WAKE_MAX_ATTEMPTS;
     if (attempt === 1) opts.onStarted?.();
     this.log("info", "dispatch_started", {
       label: opts.label,
@@ -215,7 +218,7 @@ export class WakeDeliveryExecutor {
       route: opts.routeSummary,
       ...opts.dispatchContext,
       attempt,
-      maxAttempts: WAKE_MAX_ATTEMPTS,
+      maxAttempts,
     });
 
     const onResult = async (err: unknown, stdout: string, stderr: string): Promise<void> => {
@@ -257,7 +260,7 @@ export class WakeDeliveryExecutor {
               route: opts.routeSummary,
               ...opts.dispatchContext,
               attempt,
-              maxAttempts: WAKE_MAX_ATTEMPTS,
+              maxAttempts,
               elapsedMs,
               error: validation.reason,
               terminal: true,
@@ -276,7 +279,7 @@ export class WakeDeliveryExecutor {
               route: opts.routeSummary,
               ...opts.dispatchContext,
               attempt,
-              maxAttempts: WAKE_MAX_ATTEMPTS,
+              maxAttempts,
               elapsedMs,
               reason: validation.reason,
             });
@@ -295,7 +298,7 @@ export class WakeDeliveryExecutor {
             route: opts.routeSummary,
             ...opts.dispatchContext,
             attempt,
-            maxAttempts: WAKE_MAX_ATTEMPTS,
+            maxAttempts,
             elapsedMs,
           });
           this.runSuccessHook(opts);
@@ -308,7 +311,7 @@ export class WakeDeliveryExecutor {
           onSettled?.();
           return;
         }
-        if (opts.target === "chat.send" && isBindingAdapterUnavailableRefusal(err, stderr)) {
+        if (opts.target === "chat.send" && opts.gatewayRpc && isBindingAdapterUnavailableRefusal(err)) {
           this.retryBindingRefusal(args, opts, attempt, elapsedMs, `${errorMessage(err)}${stderrSuffix}`, onSettled);
           return;
         }
@@ -337,7 +340,7 @@ export class WakeDeliveryExecutor {
             route: opts.routeSummary,
             ...opts.dispatchContext,
             attempt,
-            maxAttempts: WAKE_MAX_ATTEMPTS,
+            maxAttempts,
             elapsedMs,
             error: `${errorMessage(err)}${stderrSuffix}`,
             terminal: true,
@@ -357,7 +360,7 @@ export class WakeDeliveryExecutor {
           route: opts.routeSummary,
           ...opts.dispatchContext,
           attempt,
-          maxAttempts: WAKE_MAX_ATTEMPTS,
+          maxAttempts,
           elapsedMs,
           retryDelayMs: delay,
           error: `${errorMessage(err)}${stderrSuffix}`,
@@ -435,6 +438,7 @@ export class WakeDeliveryExecutor {
   ): void {
     const reason: CompletionWakePendingReason = "binding_adapter_unavailable";
     const delays = wakeDeliveryExecutorInternals.bindingRefusalRetryDelaysMs;
+    this.bindingRetries.add(opts);
     try { opts.onRefusedBeforeAdmission?.(reason); }
     catch { /* Bookkeeping must not turn a known refusal into an unknown outcome. */ }
     const details = {
@@ -448,8 +452,29 @@ export class WakeDeliveryExecutor {
       opts.onFinalFailure?.();
       onSettled?.();
     };
-    if (attempt > delays.length || this.disposed) {
+    // A stopped dispatcher or ended session cancels the pending resend. The
+    // last attempt was refused, so the identity stays unsubmitted and
+    // retryable; settle the caller's hooks without a fallback delivery.
+    let settled = false;
+    const cancel = (): void => {
+      if (settled) return;
+      settled = true;
+      this.log("warn", "dispatch_retry_cancelled", { ...details, refusedBeforeAdmission: true });
+      for (const callback of [opts.onAdmissionRejected, () => opts.onAmbiguousResult?.(reason), onSettled]) {
+        try { callback?.(); }
+        catch {
+          this.log("error", "dispatch_ambiguity_hook_failed", {
+            label: opts.label, sessionId: opts.sessionId, target: opts.target, phase: opts.phase,
+          });
+        }
+      }
+    };
+    if (attempt > delays.length) {
       giveUp();
+      return;
+    }
+    if (this.disposed) {
+      cancel();
       return;
     }
     const delay = delays[attempt - 1]!;
@@ -461,16 +486,22 @@ export class WakeDeliveryExecutor {
           entries.delete(entry);
           if (entries.size === 0) this.pendingRetryTimers.delete(opts.sessionId);
         }
-        if (this.disposed || opts.shouldContinue?.() === false) {
+        if (this.disposed) {
+          cancel();
+          return;
+        }
+        if (opts.shouldContinue?.() === false) {
+          settled = true;
           onSettled?.();
           return;
         }
+        settled = true;
         void Promise.resolve().then(() => opts.beforeResubmit?.()).then(
           () => this.executeNow(args, opts, onSettled, attempt + 1),
           () => giveUp(),
         );
       }, delay),
-      onCleared: onSettled,
+      onCleared: cancel,
     };
     entry.timer.unref?.();
     if (!this.pendingRetryTimers.has(opts.sessionId)) {

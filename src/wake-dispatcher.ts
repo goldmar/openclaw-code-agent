@@ -111,6 +111,8 @@ export function validateCompletionFollowupWakeSuccess(
   stdout: string,
   routedReply: boolean = true,
   expectedRunId?: string,
+  /** Observing a run admitted before this process started, where the host may restore its result. */
+  recoveredRun: boolean = false,
 ): DispatchSuccessValidationResult {
   const result = parseWakeResult(stdout);
   if (!result || typeof result.runId !== "string" || !result.runId.trim()
@@ -128,7 +130,7 @@ export function validateCompletionFollowupWakeSuccess(
     && reply.text.trim() && !/^NO_REPLY$/i.test(reply.text.trim())) {
     return { outcome: "success" };
   }
-  if (isRestoredCompletionWithoutReceipt(result)) {
+  if (recoveredRun && isRestoredCompletionWithoutReceipt(result)) {
     // OpenClaw 2026.12.x restores `ok` for a run admitted before a Gateway
     // restart from saved session history alone. Its last run succeeded, but no
     // published interface carries the delivery receipt after the restart:
@@ -292,6 +294,7 @@ export class WakeDispatcher {
         + `${pendingReason ? ` (${pendingReason})` : ""}; preserving the pending summary without a fallback resend.`);
       wakeHooks?.onWakeAmbiguous?.(reason, pendingReason);
     };
+    const observeOnly = Boolean(admittedWakeRunId && !retryUnsubmittedWake);
     const observeRun = async (runId: string): Promise<DispatchSuccessValidationResult> => {
       try {
         for (let observation = 0; observation < 3; observation += 1) {
@@ -299,7 +302,7 @@ export class WakeDispatcher {
             return { outcome: "ambiguous", reason: "completion wake observation interrupted" };
           }
           const stdout = await this.executor.request(this.transport.buildAgentWaitArgs(runId));
-          const validation = validateCompletionFollowupWakeSuccess(stdout, routedReply, runId);
+          const validation = validateCompletionFollowupWakeSuccess(stdout, routedReply, runId, observeOnly);
           const result = parseWakeResult(stdout);
           if (validation.outcome === "success" || !result
             || !["timeout", "pending"].includes(String(result.status)) || observation === 2) {
@@ -314,7 +317,6 @@ export class WakeDispatcher {
         return { outcome: "ambiguous", reason: "completion wake terminal observation failed" };
       }
     };
-    const observeOnly = Boolean(admittedWakeRunId && !retryUnsubmittedWake);
     if (observeOnly && this.stopping) {
       onAmbiguous("gateway stopped while an admitted completion wake was pending");
       return;
@@ -388,7 +390,7 @@ export class WakeDispatcher {
         onSkipped,
         successValidator: observeOnly
           ? async (stdout) => {
-            const validation = validateCompletionFollowupWakeSuccess(stdout, routedReply, submittedRunId);
+            const validation = validateCompletionFollowupWakeSuccess(stdout, routedReply, submittedRunId, true);
             const result = parseWakeResult(stdout);
             return recordAmbiguity(validation.outcome !== "success" && result
               && ["timeout", "pending"].includes(String(result.status))
@@ -414,7 +416,12 @@ export class WakeDispatcher {
             wakeHooks?.onWakeRefusedBeforeAdmission?.(submittedRunId, reason);
           },
           // Journal the same identity as submitted again before each resend.
-          beforeResubmit: () => wakeHooks?.onWakeAdmitted?.(submittedRunId, routedReply, text),
+          // The refusal no longer describes the resend: its outcome is new.
+          beforeResubmit: () => {
+            pendingReason = undefined;
+            ambiguityReason = "wake delivery remains unconfirmed";
+            return wakeHooks?.onWakeAdmitted?.(submittedRunId, routedReply, text);
+          },
         } : {}),
         shouldContinue,
         onFinalFailure: () => {
