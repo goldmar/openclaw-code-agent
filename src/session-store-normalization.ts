@@ -633,6 +633,9 @@ export function normalizePersistedEntry(input: unknown): PersistedSessionInfo | 
     completionWakeMessage: toOptionalString(raw.completionWakeMessage),
     completionWakeSubmissionState: raw.completionWakeSubmissionState === "not_submitted" || raw.completionWakeSubmissionState === "unknown"
       ? raw.completionWakeSubmissionState : undefined,
+    completionWakePendingReason: raw.completionWakePendingReason === "restored_without_receipt"
+      || raw.completionWakePendingReason === "binding_adapter_unavailable"
+      ? raw.completionWakePendingReason : undefined,
     completionWakeSummaryFact: normalizeCompletionWakeSummaryFact(raw.completionWakeSummaryFact),
     completionWakeSucceededAt,
     completionWakeFailedAt: toOptionalString(raw.completionWakeFailedAt),

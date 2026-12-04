@@ -8,7 +8,9 @@ import {
 } from "../src/direct-notification-transport";
 import { setPluginRuntime } from "../src/runtime-store";
 import { buildWaitingForInputPayload } from "../src/session-notification-builders/waiting";
-import { wakeDeliveryExecutorInternals } from "../src/wake-delivery-executor";
+import { isBindingAdapterUnavailableRefusal, wakeDeliveryExecutorInternals } from "../src/wake-delivery-executor";
+import { computeSessionMetrics } from "../src/session-metrics";
+import { formatStats } from "../src/format";
 import { ROUTED_REPLY_RULE } from "../src/session-route";
 import { SessionNotificationService } from "../src/session-notifications";
 import { SessionLifecycleService } from "../src/session-lifecycle-service";
@@ -2501,5 +2503,202 @@ describe("WakeDispatcher", () => {
     const calls = await waitForCalls(1);
 
     assert.deepEqual(calls, [systemEvent("🚀 launched", "session-empty-button-rows", NON_ROUTABLE_ORIGIN_SESSION_KEY)]);
+  });
+
+  describe("restart and channel-binding recovery", () => {
+    const originalBindingDelays = wakeDeliveryExecutorInternals.bindingRefusalRetryDelaysMs;
+    const bindingError = (message = "SessionBindingError: Session binding owner changed for telegram:bot") =>
+      Object.assign(new Error(message), { name: "GatewayClientRequestError", code: "INVALID_REQUEST", gatewayCode: "INVALID_REQUEST" });
+
+    /** chat.send through the authenticated SDK: refuse the first `refusals` attempts before admission. */
+    function refuseChatSends(refusals: number, error: () => Error = bindingError): void {
+      let attempts = 0;
+      wakeDeliveryExecutorInternals.callGatewayFromCli = async (method, opts, params, extra) => {
+        attempts += 1;
+        if (attempts <= refusals) {
+          calls.push({ kind: "chat-send", argv: [], params: params as Record<string, unknown> });
+          throw error();
+        }
+        return await fakeGatewayCall(method, opts, params, extra);
+      };
+    }
+
+    function recoverableRow(id: string, overrides: Partial<PersistedSessionInfo> = {}): PersistedSessionInfo {
+      return {
+        sessionId: id,
+        harnessSessionId: `backend-${id}`,
+        name: id,
+        prompt: "Task",
+        workdir: "/tmp",
+        status: "completed",
+        costUsd: 0,
+        route: { provider: "telegram", accountId: "bot", target: "-1001234567890", threadId: "104", sessionKey: "agent:main:telegram:group:-1001234567890:topic:104" },
+        completionWakeSummaryRequired: true,
+        completionWakeOutcomeKey: `terminal:${id}`,
+        completionWakeRunId: `run-${id}`,
+        completionWakeRoutedReply: true,
+        completionWakeSummaryFact: { required: true, producer: "terminal", outcomeKey: `terminal:${id}` },
+        ...overrides,
+      };
+    }
+
+    beforeEach(() => {
+      wakeDeliveryExecutorInternals.bindingRefusalRetryDelaysMs = [1, 1, 1, 1];
+    });
+    afterEach(() => {
+      wakeDeliveryExecutorInternals.bindingRefusalRetryDelaysMs = originalBindingDelays;
+    });
+
+    it("types a restored ok result without a receipt and never counts it as delivery", () => {
+      const restored = JSON.stringify({ runId: "r1", status: "ok", startedAt: 1, endedAt: 2 });
+      for (const routedReply of [true, false]) {
+        assert.deepEqual(validateCompletionFollowupWakeSuccess(restored, routedReply, "r1"), {
+          outcome: "ambiguous",
+          reason: "completion wake run was restored after a Gateway restart without a delivery receipt",
+          pendingReason: "restored_without_receipt",
+        });
+      }
+      // A live result keeps its untyped reason; a matching receipt still succeeds.
+      const live = validateCompletionFollowupWakeSuccess(JSON.stringify({ runId: "r1", status: "ok", terminalReply: { disposition: "silent" } }), true, "r1");
+      assert.equal(live.outcome, "ambiguous");
+      assert.equal((live as { pendingReason?: string }).pendingReason, undefined);
+      assert.deepEqual(validateCompletionFollowupWakeSuccess(JSON.stringify({ runId: "r1", status: "ok", startedAt: 1,
+        terminalReceipt: { runId: "r1", sourceReplyDelivered: true } }), true, "r1"), { outcome: "success" });
+      for (const status of ["error", "timeout"]) {
+        assert.equal((validateCompletionFollowupWakeSuccess(JSON.stringify({ runId: "r1", status }), true, "r1") as { pendingReason?: string }).pendingReason, undefined);
+      }
+    });
+
+    it("keeps a restored admitted wake pending with a visible typed reason and no resend", async () => {
+      agentWaitReply = (runId) => JSON.stringify({ runId, status: "ok", startedAt: 1, endedAt: 2 });
+      const persisted = recoverableRow("restored", { completionWakeSubmissionState: "unknown", completionWakeMessage: ROUTED_REPLY_RULE });
+      const dispatcher = createDispatcher();
+      const patches: Array<Partial<PersistedSessionInfo>> = [];
+      const service = new SessionNotificationService(dispatcher,
+        (_ref, patch) => { patches.push(patch); Object.assign(persisted, patch); },
+        { getPersistedSession: () => persisted });
+      service.recoverAdmittedCompletionWakes([persisted]);
+      await waitFor(() => persisted.completionWakePendingReason === "restored_without_receipt", "typed pending reason");
+      assert.deepEqual(calls.map((call) => call.kind), ["agent-wait"]);
+      assert.equal(persisted.completionWakeSummaryRequired, true);
+      assert.equal(persisted.deliveryState, "wake_pending");
+      assert.equal(persisted.completionWakeSucceededAt, undefined);
+      assert.equal(persisted.completionWakeSubmissionState, "unknown", "an admitted run is never resubmitted");
+      assert.deepEqual(heartbeats, []);
+      const stats = formatStats(computeSessionMetrics([persisted], []), 0, []);
+      assert.match(stats, /Completion follow-ups pending/);
+      assert.match(stats, /restored_without_receipt: 1/);
+      service.dispose();
+
+      // A later receipt clears the obligation and the typed reason.
+      calls = [];
+      agentWaitReply = undefined;
+      const later = new SessionNotificationService(createDispatcher(),
+        (_ref, patch) => { Object.assign(persisted, patch); },
+        { getPersistedSession: () => persisted });
+      later.recoverAdmittedCompletionWakes([persisted]);
+      await waitFor(() => Boolean(persisted.completionWakeSucceededAt), "receipt observed");
+      assert.equal(persisted.completionWakePendingReason, undefined);
+      assert.deepEqual(calls.map((call) => call.kind), ["agent-wait"]);
+      assert.doesNotMatch(formatStats(computeSessionMetrics([persisted], []), 0, []), /Completion follow-ups pending/);
+      later.dispose();
+    });
+
+    it("classifies only the host's binding-adapter refusal as a retryable pre-admission refusal", () => {
+      assert.equal(isBindingAdapterUnavailableRefusal(bindingError()), true);
+      assert.equal(isBindingAdapterUnavailableRefusal(bindingError("SessionBindingError: Session binding adapter unavailable for telegram:bot")), true);
+      assert.equal(isBindingAdapterUnavailableRefusal(bindingError("SessionBindingError: Generic conversation binding owner is no longer available")), true);
+      assert.equal(isBindingAdapterUnavailableRefusal(Object.assign(new Error("refused"), { code: "INVALID_REQUEST", details: { code: "BINDING_ADAPTER_UNAVAILABLE" } })), true);
+      // CLI path: a numeric exit code with the host message on stderr.
+      assert.equal(isBindingAdapterUnavailableRefusal(Object.assign(new Error("Command failed"), { code: 1 }),
+        "Gateway call failed: SessionBindingError: Session binding owner changed for telegram:bot"), true);
+      assert.equal(isBindingAdapterUnavailableRefusal(bindingError("SessionBindingError: Session binding adapter does not support binding for telegram:bot")), false);
+      assert.equal(isBindingAdapterUnavailableRefusal(Object.assign(bindingError(), { code: "UNAVAILABLE", gatewayCode: "UNAVAILABLE" })), false);
+      assert.equal(isBindingAdapterUnavailableRefusal(new Error("connection closed after admission")), false);
+      assert.equal(isBindingAdapterUnavailableRefusal(Object.assign(new Error("spawn openclaw ENOENT"), { code: "ENOENT" })), false);
+    });
+
+    it("resends a binding-refused recovery wake with the same identity until the host admits it", async () => {
+      refuseChatSends(2);
+      const persisted = recoverableRow("binding-ready", { completionWakeSubmissionState: "not_submitted", completionWakeMessage: ROUTED_REPLY_RULE });
+      const dispatcher = createDispatcher();
+      const patches: Array<Partial<PersistedSessionInfo>> = [];
+      const service = new SessionNotificationService(dispatcher,
+        (_ref, patch) => { patches.push(patch); Object.assign(persisted, patch); },
+        { getPersistedSession: () => persisted });
+      service.recoverAdmittedCompletionWakes([persisted]);
+      await waitFor(() => Boolean(persisted.completionWakeSucceededAt), "admitted after the binding became ready");
+      const sends = calls.filter((call) => call.kind === "chat-send");
+      assert.equal(sends.length, 3);
+      assert.deepEqual(new Set(sends.map((call) => (call as ChatSendCall).params.idempotencyKey)), new Set(["run-binding-ready"]));
+      assert.deepEqual(calls.map((call) => call.kind), ["chat-send", "chat-send", "chat-send", "agent-wait"]);
+      // Each refusal is journaled as unsubmitted, then journaled again before the resend.
+      assert.deepEqual(patches.filter((patch) => patch.completionWakeSubmissionState).map((patch) => patch.completionWakeSubmissionState),
+        ["unknown", "not_submitted", "unknown", "not_submitted", "unknown"]);
+      assert.ok(patches.some((patch) => patch.completionWakePendingReason === "binding_adapter_unavailable"));
+      assert.equal(persisted.completionWakePendingReason, undefined);
+      assert.equal(persisted.completionWakeSummaryRequired, undefined);
+      assert.deepEqual(heartbeats, []);
+      assert.equal(calls.some((call) => call.kind === "system-event"), false);
+      service.dispose();
+    });
+
+    it("stops after the retry bound and keeps the wake pending, retryable and typed", async () => {
+      refuseChatSends(Number.POSITIVE_INFINITY);
+      const persisted = recoverableRow("binding-stuck", { completionWakeSubmissionState: "not_submitted", completionWakeMessage: ROUTED_REPLY_RULE });
+      const dispatcher = createDispatcher();
+      const ambiguous: Array<[string, string | undefined]> = [];
+      const service = new SessionNotificationService(dispatcher,
+        (_ref, patch) => { Object.assign(persisted, patch); },
+        { getPersistedSession: () => persisted });
+      service.recoverAdmittedCompletionWakes([persisted]);
+      await waitFor(() => persisted.deliveryState === "wake_pending"
+        && persisted.completionWakePendingReason === "binding_adapter_unavailable"
+        && calls.length === 5, "retry bound reached");
+      await new Promise((resolve) => originalSetTimeout(resolve, 50));
+      assert.equal(calls.length, 5, "no send after the bound");
+      assert.ok(calls.every((call) => call.kind === "chat-send" && call.params.idempotencyKey === "run-binding-stuck"));
+      assert.equal(persisted.completionWakeSubmissionState, "not_submitted", "the next Gateway start may retry it");
+      assert.equal(persisted.completionWakeSummaryRequired, true);
+      assert.equal(persisted.completionWakeSucceededAt, undefined);
+      assert.deepEqual(heartbeats, []);
+      assert.match(formatStats(computeSessionMetrics([persisted], []), 0, []), /binding_adapter_unavailable: 1/);
+      service.dispose();
+
+      // Direct dispatcher hooks receive the typed reason; no fallback system event is sent.
+      calls = [];
+      refuseChatSends(Number.POSITIVE_INFINITY);
+      const direct = createDispatcher();
+      const rejected: string[] = [];
+      direct.dispatchSessionNotification({ id: "binding-hooks", route: buildRoute() } as any, {
+        label: "completed", wakeMessage: ROUTED_REPLY_RULE, notifyUser: "never", completionWakeSummaryRequired: true,
+        idempotencyKey: "binding-hooks-run",
+        hooks: {
+          onWakeAdmissionRejected: (runId) => { rejected.push(runId); },
+          onWakeAmbiguous: (reason, pendingReason) => { ambiguous.push([reason, pendingReason]); },
+        },
+      });
+      await waitFor(() => ambiguous.length === 1, "bounded refusal reported");
+      assert.deepEqual(ambiguous, [["completion wake was rejected before admission", "binding_adapter_unavailable"]]);
+      assert.deepEqual(rejected, ["binding-hooks-run"]);
+      assert.equal(calls.filter((call) => call.kind === "chat-send").length, 5);
+      assert.equal(calls.some((call) => call.kind === "system-event"), false);
+      direct.dispose();
+    });
+
+    it("does not retry other chat.send failures as binding refusals", async () => {
+      refuseChatSends(1, () => Object.assign(new Error("connection closed after admission"), { code: "UNAVAILABLE" }));
+      const dispatcher = createDispatcher();
+      const ambiguous: Array<string | undefined> = [];
+      dispatcher.dispatchSessionNotification({ id: "other-failure", route: buildRoute() } as any, {
+        label: "completed", wakeMessage: ROUTED_REPLY_RULE, notifyUser: "never", completionWakeSummaryRequired: true,
+        hooks: { onWakeAmbiguous: (_reason, pendingReason) => { ambiguous.push(pendingReason); } },
+      });
+      await waitFor(() => ambiguous.length === 1, "unknown outcome kept");
+      await new Promise((resolve) => originalSetTimeout(resolve, 30));
+      assert.deepEqual(ambiguous, [undefined]);
+      assert.equal(calls.filter((call) => call.kind === "chat-send").length, 1);
+      dispatcher.dispose();
+    });
   });
 });

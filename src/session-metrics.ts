@@ -63,6 +63,12 @@ export function computeSessionMetrics(
     sessionsWithDuration: 0,
     mostExpensive: null,
   };
+  for (const session of persisted) {
+    const reason = session.completionWakePendingReason;
+    if (!reason || session.completionWakeSummaryRequired !== true) continue;
+    metrics.pendingCompletionWakes ??= {};
+    metrics.pendingCompletionWakes[reason] = (metrics.pendingCompletionWakes[reason] ?? 0) + 1;
+  }
   for (const session of byId.values()) {
     const cost = session.costUsd;
     metrics.totalCostUsd += cost;

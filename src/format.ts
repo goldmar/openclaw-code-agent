@@ -9,6 +9,7 @@
  */
 import type {
   ApprovalExecutionState,
+  CompletionWakePendingReason,
   PermissionMode,
   ReasoningEffort,
   PersistedWorktreeLifecycle,
@@ -200,6 +201,11 @@ export function formatSessionListing(session: SessionListRenderable, options: { 
   return lines.join("\n");
 }
 
+const PENDING_COMPLETION_WAKE_HINTS: Record<CompletionWakePendingReason, string> = {
+  restored_without_receipt: "restored after a Gateway restart without a delivery receipt; check the chat",
+  binding_adapter_unavailable: "channel binding was not ready; retried on the next Gateway start",
+};
+
 /**
  * Render aggregate in-memory usage metrics for `agent_stats`, plus the latest
  * Codex account rate-limit snapshot observed by any Codex session.
@@ -239,6 +245,15 @@ export function formatStats(
       `   💵 $${me.costUsd.toFixed(2)}`,
       `   📝 "${me.prompt}"`,
     );
+  }
+
+  const pendingWakes = Object.entries(metrics.pendingCompletionWakes ?? {})
+    .filter((entry): entry is [CompletionWakePendingReason, number] => (entry[1] ?? 0) > 0);
+  if (pendingWakes.length > 0) {
+    lines.push(``, `⏳ Completion follow-ups pending (not resent)`);
+    for (const [reason, count] of pendingWakes) {
+      lines.push(`   ${reason}: ${count} (${PENDING_COMPLETION_WAKE_HINTS[reason]})`);
+    }
   }
 
   if (backendUsageLines.length > 0) {

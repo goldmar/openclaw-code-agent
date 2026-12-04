@@ -2,6 +2,7 @@ import * as childProcess from "child_process";
 import { callGatewayFromCli } from "openclaw/plugin-sdk/gateway-runtime";
 import { KeyedOperationQueue } from "./keyed-operation-queue";
 import { createLogger } from "./logger";
+import type { CompletionWakePendingReason } from "./types";
 
 const log = createLogger("wake-delivery-executor");
 
@@ -9,6 +10,13 @@ const WAKE_CLI_TIMEOUT_MS = 30_000;
 const WAKE_RETRY_BASE_DELAY_MS = 2_000;
 const WAKE_RETRY_MAX_DELAY_MS = 20_000;
 const WAKE_MAX_ATTEMPTS = 4;
+/**
+ * Waits between `chat.send` attempts the host refused before admission because
+ * the channel binding adapter was not ready yet (about 130 s in total, five
+ * attempts). Startup recovery can run before a channel such as Telegram
+ * registers its binding adapter.
+ */
+const BINDING_REFUSAL_RETRY_DELAYS_MS = [10_000, 20_000, 40_000, 60_000];
 
 /** A delivery task can confirm success, skip, or leave its outcome unknown. */
 export type PromiseDeliveryResult = void | "skipped" | "ambiguous";
@@ -17,7 +25,7 @@ export type DispatchTarget = "chat.send" | "message.send" | "system.event";
 export type DispatchPhase = "notify" | "wake";
 export type DispatchSuccessValidationResult =
   | { outcome: "success" }
-  | { outcome: "ambiguous"; reason: string }
+  | { outcome: "ambiguous"; reason: string; pendingReason?: CompletionWakePendingReason }
   | { outcome: "skipped"; reason: string }
   | { outcome: "failure"; reason: string };
 
@@ -38,8 +46,15 @@ type ExecuteOptions = {
    * When set, a timeout calls this instead of retrying or `onFinalFailure`, so
    * callers never trigger a second delivery path for a send that may land later.
    */
-  onAmbiguousResult?: () => void;
+  onAmbiguousResult?: (pendingReason?: CompletionWakePendingReason) => void;
   onAdmissionRejected?: () => void;
+  /**
+   * The host refused this `chat.send` before admission for a transient reason.
+   * The executor retries it with the same identity within a fixed bound.
+   */
+  onRefusedBeforeAdmission?: (reason: CompletionWakePendingReason) => void;
+  /** Awaited before each such retry, for example to journal the identity again. */
+  beforeResubmit?: () => void | Promise<void>;
   onFinalFailure?: () => void;
   successValidator?: (stdout: string) => DispatchSuccessValidationResult | Promise<DispatchSuccessValidationResult>;
   shouldContinue?: () => boolean;
@@ -70,7 +85,32 @@ export const wakeDeliveryExecutorInternals = {
   callGatewayFromCli,
   /** How long a promise-based delivery (a direct send) may take before its outcome counts as unknown. */
   promiseTimeoutMs: WAKE_CLI_TIMEOUT_MS,
+  bindingRefusalRetryDelaysMs: BINDING_REFUSAL_RETRY_DELAYS_MS,
 };
+
+const BINDING_ADAPTER_UNAVAILABLE_MESSAGE = new RegExp(
+  "SessionBindingError: (?:Session binding owner changed for "
+  + "|Session binding adapter unavailable for "
+  + "|Generic conversation binding owners? (?:changed|is no longer available))",
+);
+
+/**
+ * True when the host refused `chat.send` because the session binding adapter
+ * for the origin channel was not available (OpenClaw `SessionBindingError` code
+ * `BINDING_ADAPTER_UNAVAILABLE`, sent as `INVALID_REQUEST`). The host raises it
+ * while preparing the request, before the run is dispatched, and it records no
+ * idempotency entry for it, so the same identity can be sent again.
+ */
+export function isBindingAdapterUnavailableRefusal(err: unknown, stderr?: string): boolean {
+  const record = err && typeof err === "object" ? err as Record<string, unknown> : undefined;
+  const code = record?.gatewayCode ?? record?.code;
+  // Ignore CLI exit codes; any other symbolic Gateway or system code is not this refusal.
+  if (typeof code === "string" && code !== "INVALID_REQUEST") return false;
+  const details = record?.details && typeof record.details === "object"
+    ? record.details as Record<string, unknown> : undefined;
+  if (details?.code === "BINDING_ADAPTER_UNAVAILABLE") return true;
+  return BINDING_ADAPTER_UNAVAILABLE_MESSAGE.test(`${errorMessage(err)}\n${stderr ?? ""}`);
+}
 
 type RetryTimerEntry = {
   timer: ReturnType<typeof setTimeout>;
@@ -203,7 +243,7 @@ export class WakeDeliveryExecutor {
               phase: opts.phase, messageKind: opts.messageKind, route: opts.routeSummary,
               attempt, elapsedMs: Date.now() - startedAt, reason: validation.reason,
             });
-            opts.onAmbiguousResult?.();
+            opts.onAmbiguousResult?.(validation.pendingReason);
             onSettled?.();
             return;
           }
@@ -266,6 +306,10 @@ export class WakeDeliveryExecutor {
         const stderrSuffix = stderr?.trim() ? ` | stderr: ${stderr.trim()}` : "";
         if (opts.shouldContinue?.() === false) {
           onSettled?.();
+          return;
+        }
+        if (opts.target === "chat.send" && isBindingAdapterUnavailableRefusal(err, stderr)) {
+          this.retryBindingRefusal(args, opts, attempt, elapsedMs, `${errorMessage(err)}${stderrSuffix}`, onSettled);
           return;
         }
         const definitelyRejected = (err as NodeJS.ErrnoException).code === "ENOENT"
@@ -374,6 +418,65 @@ export class WakeDeliveryExecutor {
       "openclaw", [...args], { timeout: WAKE_CLI_TIMEOUT_MS, killSignal: "SIGKILL" },
       (err, stdout, stderr) => { void onResult(err, stdout, stderr).catch(() => { onSettled?.(); }); },
     );
+  }
+
+  /**
+   * Resend a `chat.send` the host refused before admission because the channel
+   * binding adapter was not ready. Each refusal proves that the attempt was not
+   * admitted, so the same identity is sent again: at most one run can exist.
+   */
+  private retryBindingRefusal(
+    args: string[],
+    opts: ExecuteOptions,
+    attempt: number,
+    elapsedMs: number,
+    error: string,
+    onSettled?: () => void,
+  ): void {
+    const reason: CompletionWakePendingReason = "binding_adapter_unavailable";
+    const delays = wakeDeliveryExecutorInternals.bindingRefusalRetryDelaysMs;
+    try { opts.onRefusedBeforeAdmission?.(reason); }
+    catch { /* Bookkeeping must not turn a known refusal into an unknown outcome. */ }
+    const details = {
+      label: opts.label, sessionId: opts.sessionId, target: opts.target, phase: opts.phase,
+      messageKind: opts.messageKind, route: opts.routeSummary, ...opts.dispatchContext,
+      attempt, maxAttempts: delays.length + 1, elapsedMs, error, pendingReason: reason,
+    };
+    const giveUp = (): void => {
+      this.log("error", "dispatch_failed", { ...details, terminal: true, refusedBeforeAdmission: true });
+      opts.onAdmissionRejected?.();
+      opts.onFinalFailure?.();
+      onSettled?.();
+    };
+    if (attempt > delays.length || this.disposed) {
+      giveUp();
+      return;
+    }
+    const delay = delays[attempt - 1]!;
+    this.log("warn", "dispatch_retry_scheduled", { ...details, retryDelayMs: delay, refusedBeforeAdmission: true });
+    const entry: RetryTimerEntry = {
+      timer: setTimeout(() => {
+        const entries = this.pendingRetryTimers.get(opts.sessionId);
+        if (entries) {
+          entries.delete(entry);
+          if (entries.size === 0) this.pendingRetryTimers.delete(opts.sessionId);
+        }
+        if (this.disposed || opts.shouldContinue?.() === false) {
+          onSettled?.();
+          return;
+        }
+        void Promise.resolve().then(() => opts.beforeResubmit?.()).then(
+          () => this.executeNow(args, opts, onSettled, attempt + 1),
+          () => giveUp(),
+        );
+      }, delay),
+      onCleared: onSettled,
+    };
+    entry.timer.unref?.();
+    if (!this.pendingRetryTimers.has(opts.sessionId)) {
+      this.pendingRetryTimers.set(opts.sessionId, new Set());
+    }
+    this.pendingRetryTimers.get(opts.sessionId)!.add(entry);
   }
 
   private executePromiseNow(

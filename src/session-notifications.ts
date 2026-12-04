@@ -430,6 +430,7 @@ export class SessionNotificationService {
           completionWakeFailedAt: undefined,
           completionWakeSkippedAt: undefined,
           completionWakeSkipReason: undefined,
+          completionWakePendingReason: undefined,
         });
         dispatchRequest.hooks?.onWakeStarted?.();
       },
@@ -471,15 +472,41 @@ export class SessionNotificationService {
         dispatchRequest.hooks?.onWakeAdmissionRejected?.(runId);
         this.completionSummaries.finish(completionSummaryDecision.key, false);
       },
-      onWakeAmbiguous: (reason) => {
+      onWakeRefusedBeforeAdmission: (runId, reason) => {
+        // The host refused this identity before admission. Until the bounded
+        // resend journals it again, a restart may retry it with the same identity.
+        const current = this.getPersistedSession?.(deliveryRef);
+        if (current?.completionWakeRunId === runId && current.completionWakeOutcomeKey === completionOutcomeKey) {
+          this.applyPersistedPatch(deliveryRef, {
+            completionWakeSubmissionState: "not_submitted",
+            completionWakePendingReason: reason,
+          });
+        }
+        dispatchRequest.hooks?.onWakeRefusedBeforeAdmission?.(runId, reason);
+      },
+      onWakeAmbiguous: (reason, pendingReason) => {
         finishObservation();
         if (ownsCompletionOutcome()) {
-          this.applyPersistedPatchWithCompletionWake(deliveryRef, "wake_pending", completionWakePatch, {});
+          this.applyPersistedPatchWithCompletionWake(deliveryRef, "wake_pending", completionWakePatch, {
+            completionWakePendingReason: pendingReason,
+          });
+        }
+        if (pendingReason) {
+          this.logNotificationDecision({
+            session,
+            request: dispatchRequest,
+            deliveryRef,
+            dedupeKey: completionSummaryDecision.dedupeKey ?? completionSummaryDecision.key,
+            outcomeKey: completionOutcomeKey,
+            decision: "pending",
+            reason: pendingReason,
+            deliveryPath: "wake",
+          });
         }
         this.completionSummaries.finish(completionSummaryDecision.key, false);
         // A durable notification was already sent, and the accepted wake may
         // still deliver. Keep both admissions and the pending obligation.
-        dispatchRequest.hooks?.onWakeAmbiguous?.(reason);
+        dispatchRequest.hooks?.onWakeAmbiguous?.(reason, pendingReason);
       },
       onWakeSucceeded: () => {
         finishObservation();
@@ -500,6 +527,7 @@ export class SessionNotificationService {
             completionWakeFailedAt: undefined,
             completionWakeSkippedAt: undefined,
             completionWakeSkipReason: undefined,
+            completionWakePendingReason: undefined,
           });
         }
         this.completionSummaries.finish(completionSummaryDecision.key, true);
@@ -529,6 +557,7 @@ export class SessionNotificationService {
             completionWakeFailedAt: undefined,
             completionWakeSkippedAt: new Date().toISOString(),
             completionWakeSkipReason: reason,
+            completionWakePendingReason: undefined,
           });
         }
         this.completionSummaries.finish(completionSummaryDecision.key, true);
@@ -737,6 +766,7 @@ export class SessionNotificationService {
         | "completionWakeMessage"
         | "completionWakeSubmissionState"
         | "completionWakeSummaryFact"
+        | "completionWakePendingReason"
       >
     >,
   ): void {
@@ -878,7 +908,7 @@ export class SessionNotificationService {
     deliveryRef: string;
     dedupeKey?: string;
     outcomeKey?: string;
-    decision: "send_with_followup" | "send_without_followup" | "record_visible" | "skip";
+    decision: "send_with_followup" | "send_without_followup" | "record_visible" | "skip" | "pending";
     reason?: string;
     deliveryPath: "notify" | "wake" | "foreground-summary";
     followupKind?: string;

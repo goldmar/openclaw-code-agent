@@ -628,6 +628,8 @@ export interface PersistedSessionInfo {
   /** Exact chosen wake body required to retry a proven non-submission. */
   completionWakeMessage?: string;
   completionWakeSubmissionState?: "not_submitted" | "unknown";
+  /** Typed reason the required completion follow-up is still pending; cleared on success or skip. */
+  completionWakePendingReason?: CompletionWakePendingReason;
   /** Original dedupe fact; recovery must retain legacy fingerprint semantics. */
   completionWakeSummaryFact?: CompletionSummaryFact;
   /** The required human-visible completion follow-up was confirmed delivered. */
@@ -756,6 +758,15 @@ export interface RepoPolicyRecord {
 }
 
 /** In-memory usage metrics shown by `agent_stats`. */
+/**
+ * Why a required completion follow-up is still pending without a resend.
+ * - `restored_without_receipt`: after a Gateway restart, `agent.wait` restored
+ *   the run's `ok` status from saved history but carries no delivery receipt.
+ * - `binding_adapter_unavailable`: the host refused `chat.send` before admission
+ *   because the channel binding adapter was not ready; bounded retries ran out.
+ */
+export type CompletionWakePendingReason = "restored_without_receipt" | "binding_adapter_unavailable";
+
 export interface SessionMetrics {
   totalCostUsd: number;
   costPerDay: Map<string, number>;
@@ -764,6 +775,8 @@ export interface SessionMetrics {
   totalDurationMs: number;
   sessionsWithDuration: number;
   mostExpensive: { id: string; name: string; costUsd: number; prompt: string } | null;
+  /** Retained sessions whose required completion follow-up is pending, by typed reason. */
+  pendingCompletionWakes?: Partial<Record<CompletionWakePendingReason, number>>;
 }
 
 export type GoalTaskStatus =
