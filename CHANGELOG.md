@@ -7,11 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [6.0.5] - 2026-12-04
+
 ### Fixed
 
 - Resend a completion wake that OpenClaw refuses before admission with `SessionBindingError` (`BINDING_ADAPTER_UNAVAILABLE`), for example when startup recovery runs before the Telegram binding adapter is ready. OCA retries with the same idempotency key up to five attempts over about 130 s and journals each refusal as unsubmitted. After the bound, the follow-up stays pending and retryable on the next Gateway start with the typed reason `binding_adapter_unavailable`. Before, the wake stayed in an unknown state without a retry.
 - After a Gateway restart, OpenClaw 2026.12.x can restore `agent.wait` status `ok` from saved history without a delivery receipt. OCA now records such a completion follow-up as pending with the typed reason `restored_without_receipt` and does not resend it. No published host interface confirms the delivery after the restart.
 - Persist the typed reason as `completionWakePendingReason`, log it, and count pending completion follow-ups by reason in `agent_stats`.
+
+### Verification and compatibility
+
+- No configuration migration or compatibility-floor change. Restart the Gateway after upgrading the plugin.
 
 ## [6.0.4] - 2026-11-06
 
