@@ -16,7 +16,7 @@ import {
 import type { SessionControlPatch } from "../session-state";
 import { resolvePendingInputAnswer } from "../pending-input-normalization";
 import type { PersistedSessionInfo, PlanApprovalMode, SessionConfig } from "../types";
-import { hasScheduledSessionOrigin } from "../session-route";
+import { saveQuietScheduledResult } from "../scheduled-results";
 
 interface RespondParams {
   session: string;
@@ -542,8 +542,9 @@ async function tryAutoResume(
         ),
       };
     }
-    // A scheduled resume leaves its result with the caller and the active session.
-    const postResumeNotice = !options.replyIsNotice && !hasScheduledSessionOrigin(session.originSessionKey);
+    const postResumeNotice = !options.replyIsNotice && (
+      !resumed.resumeSessionId || !saveQuietScheduledResult(resumed, "resumed")
+    );
     const resumedNotice = await sm.notifyResumedLaunch(resumed, postResumeNotice);
     return {
       text: `Resume started for session ${resumed.name} [${resumed.id}]. Use agent_output to see the response.`,

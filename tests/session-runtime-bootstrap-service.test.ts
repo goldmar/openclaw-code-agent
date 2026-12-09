@@ -1,9 +1,12 @@
 import "./test-env";
-import { describe, it } from "node:test";
+import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { SessionRuntimeBootstrapService } from "../src/session-runtime-bootstrap-service";
 import type { Session } from "../src/session";
+import { setPluginConfig } from "../src/config";
+
+afterEach(() => setPluginConfig({}));
 
 describe("SessionRuntimeBootstrapService", () => {
   it("does not launch a deferred session terminated while its previous writer drains", async () => {
@@ -164,22 +167,26 @@ describe("SessionRuntimeBootstrapService", () => {
     ]);
   });
 
-  it("keeps a scheduled resumed launch off the notification route", async () => {
-    const notifications: string[] = [];
-    const service = new SessionRuntimeBootstrapService({
-      hydrateSpawnedSession: () => {}, markRunning: () => {}, handleTerminal: async () => {},
-      handleTurnEnd: async () => {}, formatLaunchWorkdirLabel: () => "/repo",
-      notifySession: (_session, text) => { notifications.push(text); },
-    });
-    const session = Object.assign(new EventEmitter(), {
-      id: "scheduled-session", resumeSessionId: "scheduled-backend", start: () => {},
-    });
+  for (const scheduledNotifications of [undefined, "quiet"] as const) {
+    it(`routes a scheduled resumed launch in ${scheduledNotifications ?? "default chat"} mode`, async () => {
+      setPluginConfig({ scheduledNotifications });
+      const notifications: string[] = [];
+      const service = new SessionRuntimeBootstrapService({
+        hydrateSpawnedSession: () => {}, markRunning: () => {}, handleTerminal: async () => {},
+        handleTurnEnd: async () => {}, formatLaunchWorkdirLabel: () => "/repo",
+        notifySession: (_session, text) => { notifications.push(text); },
+      });
+      const session = Object.assign(new EventEmitter(), {
+        id: "scheduled-session", name: "scheduled-session", resumeSessionId: "scheduled-backend",
+        originSessionKey: "agent:main:cron:scheduled-check", startedAt: 101, start: () => {},
+      });
 
-    await service.initializeSession(session as any, {} as any, {
-      resumeSessionId: "scheduled-backend", originSessionKey: "agent:main:cron:scheduled-check",
-    } as any);
-    assert.deepEqual(notifications, []);
-  });
+      await service.initializeSession(session as any, {} as any, {
+        resumeSessionId: "scheduled-backend", originSessionKey: "agent:main:cron:scheduled-check",
+      } as any);
+      assert.equal(notifications.length, scheduledNotifications === "quiet" ? 0 : 1);
+    });
+  }
 
   it("shows the original session name and explicit follow-up label in resumed launch notifications", async () => {
     const notifications: Array<{ text: string; label?: string; idempotencyKey?: string }> = [];

@@ -2,9 +2,11 @@ import "./test-env";
 import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setPluginConfig } from "../src/config";
+import { resolveCodeAgentStateDir } from "../src/state-paths";
 import { SessionManager } from "../src/session-manager";
 import type { Session } from "../src/session";
 import type { SessionNotificationRequest } from "../src/wake-dispatcher";
@@ -15,7 +17,10 @@ import { createStubSession } from "./helpers";
 import { getSessionOutputText, getSessionsListingText } from "../src/application/session-view";
 
 const cleanups: Array<() => void> = [];
-afterEach(() => { while (cleanups.length) cleanups.pop()!(); });
+afterEach(() => {
+  setPluginConfig({});
+  while (cleanups.length) cleanups.pop()!();
+});
 
 function fixture(originSessionKey?: string) {
   const dir = mkdtempSync(join(tmpdir(), "oca-task-report-"));
@@ -81,7 +86,15 @@ describe("reviewed task outcome reporting", () => {
     assert.equal(f.strategies(), 1);
   });
 
+  it("sends verified scheduled completions to chat by default", async () => {
+    const f = fixture("agent:main:cron:scheduled-check");
+    await f.sm.reportTaskOutcome(f.session.id, f.input(), { source: "orchestrator" });
+    assert.deepEqual(f.notifications.map((n) => n.label), ["completed"]);
+    assert.equal(f.notifications[0].completionWakeSummaryRequired, false);
+  });
+
   it("keeps a verified scheduled result discoverable without another chat message or wake", async () => {
+    setPluginConfig({ scheduledNotifications: "quiet" });
     const f = fixture("agent:main:cron:scheduled-check");
     const result = await f.sm.reportTaskOutcome(f.session.id, f.input(), { source: "orchestrator" });
     assert.match(result, /Reviewed summary: Requested changes and checks were reviewed\./);
@@ -89,6 +102,20 @@ describe("reviewed task outcome reporting", () => {
     assert.equal(f.notifications.length, 0);
     assert.equal(f.strategies(), 1);
     assert.match(getSessionOutputText(f.sm, f.session.id, { full: true }), /Requested changes and checks were reviewed\./);
+  });
+
+  it("sends a scheduled result to chat when its quiet receipt cannot be saved", async () => {
+    setPluginConfig({ scheduledNotifications: "quiet" });
+    const dir = join(resolveCodeAgentStateDir(), "scheduled-results");
+    mkdirSync(dir, { recursive: true, mode: 0o755 });
+    chmodSync(dir, 0o755);
+    try {
+      const f = fixture("agent:main:cron:scheduled-check");
+      await f.sm.reportTaskOutcome(f.session.id, f.input(), { source: "orchestrator" });
+      assert.deepEqual(f.notifications.map((n) => n.label), ["completed"]);
+    } finally {
+      chmodSync(dir, 0o700);
+    }
   });
 
   it("lets an identical report retry follow-through that stopped on a transient failure", async () => {

@@ -71,30 +71,35 @@ describe("executeRespond", () => {
     assert.equal(capturedConfig.sessionIdOverride, "test-id");
   });
 
-  it("returns a scheduled resume result to the caller without a proactive notice", async () => {
-    const session = createStubSession({
-      status: "killed", lifecycle: "suspended", runtimeState: "stopped",
-      isExplicitlyResumable: true, killReason: "idle-timeout",
-      harnessSessionId: "scheduled-backend",
-      backendRef: { kind: "claude-code", conversationId: "scheduled-backend" },
-      name: "scheduled-resume", originSessionKey: "agent:main:cron:scheduled-check",
-    });
-    const sm = createStubSessionManager({ "test-id": session });
-    const notices: boolean[] = [];
-    sm.launchAndAwaitRunning = async (config) => createStubSession({
-      name: "scheduled-resume", id: "test-id", resumeSessionId: config.resumeSessionId,
-    });
-    sm.notifyResumedLaunch = async (_session, send) => {
-      notices.push(Boolean(send));
-      return "▶️ [scheduled-resume] Resumed.";
-    };
+  for (const scheduledNotifications of [undefined, "quiet"] as const) {
+    it(`routes a scheduled resume in ${scheduledNotifications ?? "default chat"} mode`, async () => {
+      setPluginConfig({ scheduledNotifications });
+      const session = createStubSession({
+        status: "killed", lifecycle: "suspended", runtimeState: "stopped",
+        isExplicitlyResumable: true, killReason: "idle-timeout",
+        harnessSessionId: "scheduled-backend",
+        backendRef: { kind: "claude-code", conversationId: "scheduled-backend" },
+        name: "scheduled-resume", originSessionKey: "agent:main:cron:scheduled-check",
+      });
+      const sm = createStubSessionManager({ "test-id": session });
+      const notices: boolean[] = [];
+      sm.launchAndAwaitRunning = async (config) => createStubSession({
+        name: "scheduled-resume", id: "test-id", startedAt: 100, resumeSessionId: config.resumeSessionId,
+        originSessionKey: config.originSessionKey,
+      });
+      sm.notifyResumedLaunch = async (_session, send) => {
+        notices.push(Boolean(send));
+        return "▶️ [scheduled-resume] Resumed.";
+      };
 
-    const result = await executeRespond(sm, { session: "test-id", message: "continue" });
-    assert.match(result.text, /Resume started for session scheduled-resume/);
-    assert.equal(result.userText, "▶️ [scheduled-resume] Resumed.");
-    assert.equal(result.userNoticeSent, false);
-    assert.deepEqual(notices, [false]);
-  });
+      const result = await executeRespond(sm, { session: "test-id", message: "continue" });
+      assert.match(result.text, /Resume started for session scheduled-resume/);
+      assert.equal(result.userText, "▶️ [scheduled-resume] Resumed.");
+      const sendsNotice = scheduledNotifications !== "quiet";
+      assert.equal(result.userNoticeSent, sendsNotice);
+      assert.deepEqual(notices, [sendsNotice]);
+    });
+  }
 
   it("resumes a live worktree session from its original checkout, not the worktree path", async () => {
     const session = createStubSession({

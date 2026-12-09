@@ -2,7 +2,7 @@
   "id": "openclaw-code-agent",
   "name": "Code Agent",
   "description": "Multi-session coding-agent orchestration from OpenClaw chat",
-  "version": "6.0.5",
+  "version": "6.0.6",
   "contracts": {
     "tools": [
       "agent_launch",
@@ -279,6 +279,12 @@
         "default": true,
         "description": "Check daily for a newer OpenClaw Code Agent release and offer it with Update now / Remind later / Skip this version buttons. The plugin reinstalls itself (openclaw plugins install <exact version> --force) only after a user presses Update now, and restarts the Gateway (openclaw gateway restart) only after a separate Restart Gateway press. false disables update checks, installs, and restarts entirely."
       },
+      "scheduledNotifications": {
+        "type": "string",
+        "enum": ["chat", "quiet"],
+        "default": "chat",
+        "description": "Route routine events from unattended scheduled sessions. chat preserves chat delivery. quiet saves verified completions and resumes in private local receipts and skips duplicate final answer confirmations."
+      },
       "requiredGoalVerifierCommands": {
         "description": "Removed configuration. Migrate to goalVerificationPolicies.repositories with requiredCommands or an explicit defaultRequiredCommands, then start new goals. This legacy field denies goal work; historical evidence is preserved."
       },
@@ -390,6 +396,11 @@
     "autoUpdate": {
       "label": "Plugin self-update",
       "help": "On (default): check daily for a newer release and offer it with buttons. Installing and restarting the Gateway each need an explicit button press. Off: no update checks, installs, or restarts.",
+      "advanced": true
+    },
+    "scheduledNotifications": {
+      "label": "Scheduled session notifications",
+      "help": "Chat (default) preserves routine chat notices. Quiet saves routine unattended results locally. Questions, approvals, failures and approved investigations still use chat.",
       "advanced": true
     },
     "worktreeGitHooks": {

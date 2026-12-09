@@ -146,7 +146,7 @@ Because worktree isolation defaults to `delegate`, `defaultWorkdir` should norma
 
 Chat-launched sessions route updates back to their originating chat thread. For agent-launched tool sessions without an origin route, configure `fallbackChannel` or `agentChannels` in the reference guide.
 
-OCA 6.0.5 targets the OpenClaw `2026.10.1` package and public SDK and requires `2026.10.1` for installation and loading. Published OCA 5.2.0 targets OpenClaw `2026.9.8`. Telegram buttons now require their saved bot account, chat and topic; use the original message to approve or start a plan. The plugin API, Gateway, and npm peer compatibility floor remains `2026.9.7`; Node `>=24.16.0 <25 || >=26.1.0` is required. OCA imports only public plugin-SDK subpaths that untrusted external plugins may use, and its session store, wake routing, callbacks, worktree flows, and Codex/Claude model restrictions remain plugin-owned. OpenClaw's host-side model catalog does not widen Code Agent's harness-scoped allowlists. Disabled bundled plugins are not implicitly enabled, and installing this package changes no OpenClaw host configuration. Upgrading from 4.x is not migration-free, though: on first start 5.0 rewrites OCA's own session store in place (backing up any rows it drops) and moves its output transcripts and update state; it does not migrate plugin config, so move any flat `defaultModel` / `model` / `reasoningEffort` / `allowedModels` keys under `harnesses.<name>` first, because the 5.0 config schema rejects them. Restrictive tool allowlists must add the new `agent_session_action` tool. See [Compatibility and upgrades](docs/REFERENCE.md#compatibility-and-upgrades).
+OCA 6.0.6 targets the OpenClaw `2026.10.1` package and public SDK and requires `2026.10.1` for installation and loading. Published OCA 5.2.0 targets OpenClaw `2026.9.8`. Telegram buttons now require their saved bot account, chat and topic; use the original message to approve or start a plan. The plugin API, Gateway, and npm peer compatibility floor remains `2026.9.7`; Node `>=24.16.0 <25 || >=26.1.0` is required. OCA imports only public plugin-SDK subpaths that untrusted external plugins may use, and its session store, wake routing, callbacks, worktree flows, and Codex/Claude model restrictions remain plugin-owned. OpenClaw's host-side model catalog does not widen Code Agent's harness-scoped allowlists. Disabled bundled plugins are not implicitly enabled, and installing this package changes no OpenClaw host configuration. Upgrading from 4.x is not migration-free, though: on first start 5.0 rewrites OCA's own session store in place (backing up any rows it drops) and moves its output transcripts and update state; it does not migrate plugin config, so move any flat `defaultModel` / `model` / `reasoningEffort` / `allowedModels` keys under `harnesses.<name>` first, because the 5.0 config schema rejects them. Restrictive tool allowlists must add the new `agent_session_action` tool. See [Compatibility and upgrades](docs/REFERENCE.md#compatibility-and-upgrades).
 
 ### Codex
 
@@ -263,6 +263,17 @@ Stop the auth goal.
 ```
 
 OpenClaw agents can use the `agent_goal` tool directly when they need explicit loop control; humans can usually describe the goal in plain language.
+
+## Scheduled Session Notifications
+
+OCA sends routine scheduled-session notices to chat by default. Set
+`plugins.entries.openclaw-code-agent.config.scheduledNotifications` to
+`"quiet"` to save routine resumes and verified completions from unattended
+scheduled sessions as private local receipts. Use `agent_output` to read a
+completed session's reviewed result. OCA also acknowledges answer buttons and
+skips a duplicate final confirmation. Questions, approvals, failures, unverified
+results, and results from approved investigations remain eligible for chat.
+If OCA cannot save a private receipt, it uses chat delivery.
 
 ## Security
 

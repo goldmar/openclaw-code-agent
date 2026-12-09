@@ -40,6 +40,7 @@ export let pluginConfig: PluginConfig = {
   planApproval: "delegate",
   defaultWorktreeStrategy: "delegate",
   autoUpdate: true,
+  scheduledNotifications: "chat",
   worktreeGitHooks: "run",
   harnesses: {
     "claude-code": { ...BUILTIN_HARNESS_CONFIGS["claude-code"] },
@@ -100,6 +101,7 @@ export function setPluginConfig(config: Partial<RawPluginConfig>): void {
     defaultWorktreeStrategy: config.defaultWorktreeStrategy ?? "delegate",
     worktreeDir: config.worktreeDir,
     autoUpdate: config.autoUpdate ?? true,
+    scheduledNotifications: config.scheduledNotifications === "quiet" ? "quiet" : "chat",
     worktreeGitHooks: config.worktreeGitHooks === "skip" ? "skip" : "run",
     trustedVerifierCommands: config.trustedVerifierCommands,
     goalVerificationPolicies: copyGoalPolicyConfiguration(config.goalVerificationPolicies),

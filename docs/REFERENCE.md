@@ -24,6 +24,7 @@ Canonical operator reference for `openclaw-code-agent`: install, configuration, 
 | `idleTimeoutMinutes` | `15` |
 | `sessionGcAgeMinutes` | `1440` |
 | `maxPersistedSessions` | `10000` |
+| `scheduledNotifications` | `chat` (set to `quiet` for private routine scheduled results) |
 | `autoUpdate` | `true` (check and offer; install and restart only after a button press) |
 | `worktreeGitHooks` | `run` (repository hooks run during OCA's git operations) |
 | `trustedVerifierCommands` | unset (every orchestrator-supplied goal verifier needs one user confirmation) |
@@ -33,7 +34,7 @@ Sessions are multi-turn. Active sessions accept follow-up messages via `agent_re
 
 ## Compatibility And Upgrades
 
-OCA 6.0.5 targets the OpenClaw `2026.10.1` package and public SDK. Its installation minimum is `2026.10.1`, while the plugin API, Gateway, and npm peer compatibility floor remains `2026.9.7` (raised from `2026.9.6` in 5.0.1). Node `>=24.16.0 <25 || >=26.1.0` is required. OCA calls the host surfaces listed under [OpenClaw Host Integration](#openclaw-host-integration) directly, without presence checks, so older hosts are not supported. No host config migration is performed by this package; pnpm build policy and overrides stay in `pnpm-workspace.yaml`, and code-agent session storage stays plugin-owned. Release-by-release host notes live in [CHANGELOG.md](../CHANGELOG.md).
+OCA 6.0.6 targets the OpenClaw `2026.10.1` package and public SDK. Its installation minimum is `2026.10.1`, while the plugin API, Gateway, and npm peer compatibility floor remains `2026.9.7` (raised from `2026.9.6` in 5.0.1). Node `>=24.16.0 <25 || >=26.1.0` is required. OCA calls the host surfaces listed under [OpenClaw Host Integration](#openclaw-host-integration) directly, without presence checks, so older hosts are not supported. No host config migration is performed by this package; pnpm build policy and overrides stay in `pnpm-workspace.yaml`, and code-agent session storage stays plugin-owned. Release-by-release host notes live in [CHANGELOG.md](../CHANGELOG.md).
 
 ### OpenClaw 2026.10.1 compatibility (OCA 5.2.1)
 
@@ -375,6 +376,19 @@ Accepted subprocess surfaces:
 - a repository's committed, executable `.openclaw/worktree-setup.sh` in new OCA worktrees
 - goal verifier shell commands the user confirmed (or typed, or the operator pre-approved in `trustedVerifierCommands`)
 
+With `scheduledNotifications: "quiet"`, OCA publishes one private JSON receipt
+per routine resume or verified completion from an unattended scheduled session.
+Read these receipts under
+`<OpenClaw stateDir>/plugin-state/openclaw-code-agent/scheduled-results/`.
+The files have mode `0600` and the directory has mode `0700`. Each filename
+is `<eventId>.json`. The fields are `schema` (the literal
+`openclaw-code-agent.scheduled-result.v1`), `eventId` (64 lowercase hexadecimal
+characters), `kind` (`completed` or `resumed`), and `occurredAt` (an ISO 8601
+UTC timestamp with milliseconds). Repeated handling of the same event keeps the original receipt.
+The receipt contains no session output. The reviewed result remains available
+through `agent_output`. If local storage cannot save a private receipt, OCA uses
+chat delivery.
+
 Self-update: with `autoUpdate: true` (default) OCA checks about once a day for a newer release and offers it with buttons. It reinstalls itself only after a user presses **Update now**, and restarts the Gateway only after a separate **Restart Gateway** press. `autoUpdate: false` disables update checks, installs, and restarts.
 
 Operator guidance:
@@ -407,6 +421,7 @@ These should remain manual or follow-up configuration:
 - `defaultWorktreeStrategy`
 - `worktreeDir`
 - `autoUpdate`
+- `scheduledNotifications`
 - `worktreeGitHooks`, `trustedVerifierCommands`, and `goalVerificationPolicies`
 - session/concurrency/retention limits such as `maxSessions`, `idleTimeoutMinutes`, `sessionGcAgeMinutes`, `maxPersistedSessions`, and `maxAutoResponds`
 
