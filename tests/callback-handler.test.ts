@@ -2164,6 +2164,25 @@ describe("createCallbackHandler()", () => {
     assert.equal(state.replies[0], "💬 [sess-42] Answer sent.");
   });
 
+  for (const moreInputRequired of [false, true]) {
+    it(`acknowledges a scheduled answer and preserves any next question (${moreInputRequired})`, async () => {
+      const token = { sessionId: "scheduled-question", kind: "question-answer", optionIndex: 1 };
+      setSessionManager({
+        getActionToken: () => token,
+        consumeActionToken: () => token,
+        resolve: () => ({ name: "scheduled-question", originSessionKey: "agent:main:cron:scheduled-check" }),
+        resolvePendingInputOption: () => true,
+        pendingInputSubmissionRequiresMore: () => moreInputRequired,
+      } as any);
+
+      const state = createCtx("scheduled-question-answer");
+      assert.deepEqual(await createCallbackHandler().handler(state.ctx as any), { handled: true });
+      assert.equal(state.callbacksAcknowledged, 1);
+      assert.equal(state.buttonsCleared, 1);
+      assert.deepEqual(state.replies, moreInputRequired ? ["💬 [scheduled-question] Answer sent. Next question below."] : []);
+    });
+  }
+
   it("does not consume or clear active question buttons when answer submission fails", async () => {
     let consumed = 0;
     setSessionManager({

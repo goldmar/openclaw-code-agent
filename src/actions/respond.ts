@@ -16,6 +16,7 @@ import {
 import type { SessionControlPatch } from "../session-state";
 import { resolvePendingInputAnswer } from "../pending-input-normalization";
 import type { PersistedSessionInfo, PlanApprovalMode, SessionConfig } from "../types";
+import { hasScheduledSessionOrigin } from "../session-route";
 
 interface RespondParams {
   session: string;
@@ -541,11 +542,12 @@ async function tryAutoResume(
         ),
       };
     }
-    // Posts only for a session that carries its resume id; `replyIsNotice` gets the text back instead.
-    const resumedNotice = await sm.notifyResumedLaunch(resumed, !options.replyIsNotice);
+    // A scheduled resume leaves its result with the caller and the active session.
+    const postResumeNotice = !options.replyIsNotice && !hasScheduledSessionOrigin(session.originSessionKey);
+    const resumedNotice = await sm.notifyResumedLaunch(resumed, postResumeNotice);
     return {
       text: `Resume started for session ${resumed.name} [${resumed.id}]. Use agent_output to see the response.`,
-      userNoticeSent: Boolean(resumed.resumeSessionId) && !options.replyIsNotice,
+      userNoticeSent: Boolean(resumed.resumeSessionId) && postResumeNotice,
       userText: resumedNotice ?? `▶️ [${resumed.name}] Resumed.`,
     };
   } catch (err: unknown) {

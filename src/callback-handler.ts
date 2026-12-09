@@ -24,6 +24,7 @@ import { userGoalStatusWord } from "./application/session-control";
 import { processShared } from "./process-runtime";
 import { callbackMatchesTokenRoute, type CallbackConversation } from "./callback-route-binding";
 import { alreadyResolvedReply } from "./session-worktree-decision-service";
+import { hasScheduledSessionOrigin } from "./session-route";
 
 const log = createLogger("callback-handler");
 
@@ -988,18 +989,12 @@ export function createCallbackHandler(
           sessionId: consumedToken?.sessionId,
           planDecisionVersion: consumedToken?.planDecisionVersion,
         });
-        if (!consumedToken) {
-          await clearInteractiveState(ctx, { alreadyAcknowledged: callbackAcknowledged });
-          const moreInputRequired = !forwardedToResumedSession
-            && (sessionManager.pendingInputSubmissionRequiresMore?.(sessionId) ?? false);
-          await replyText(ctx, formatAnswerConfirmation(actionSessionName, token, { forwardedToResumedSession, moreInputRequired }));
-          return { handled: true };
-        }
-
         await clearInteractiveState(ctx, { alreadyAcknowledged: callbackAcknowledged });
         const moreInputRequired = !forwardedToResumedSession
           && (sessionManager.pendingInputSubmissionRequiresMore?.(sessionId) ?? false);
-        await replyText(ctx, formatAnswerConfirmation(actionSessionName, token, { forwardedToResumedSession, moreInputRequired }));
+        if (moreInputRequired || !hasScheduledSessionOrigin(actionSession?.originSessionKey)) {
+          await replyText(ctx, formatAnswerConfirmation(actionSessionName, token, { forwardedToResumedSession, moreInputRequired }));
+        }
         return { handled: true };
       }
 

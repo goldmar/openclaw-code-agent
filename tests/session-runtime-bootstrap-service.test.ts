@@ -164,6 +164,23 @@ describe("SessionRuntimeBootstrapService", () => {
     ]);
   });
 
+  it("keeps a scheduled resumed launch off the notification route", async () => {
+    const notifications: string[] = [];
+    const service = new SessionRuntimeBootstrapService({
+      hydrateSpawnedSession: () => {}, markRunning: () => {}, handleTerminal: async () => {},
+      handleTurnEnd: async () => {}, formatLaunchWorkdirLabel: () => "/repo",
+      notifySession: (_session, text) => { notifications.push(text); },
+    });
+    const session = Object.assign(new EventEmitter(), {
+      id: "scheduled-session", resumeSessionId: "scheduled-backend", start: () => {},
+    });
+
+    await service.initializeSession(session as any, {} as any, {
+      resumeSessionId: "scheduled-backend", originSessionKey: "agent:main:cron:scheduled-check",
+    } as any);
+    assert.deepEqual(notifications, []);
+  });
+
   it("shows the original session name and explicit follow-up label in resumed launch notifications", async () => {
     const notifications: Array<{ text: string; label?: string; idempotencyKey?: string }> = [];
     const service = new SessionRuntimeBootstrapService({

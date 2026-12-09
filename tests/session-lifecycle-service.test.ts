@@ -124,6 +124,28 @@ describe("SessionLifecycleService", () => {
     assert.equal(request.buttons, undefined);
   });
 
+  it("retains the verified terminal notice and summary wake for an approved scheduled investigation", () => {
+    const session = createStubSession({
+      id: "approved-investigation", name: "approved-investigation", status: "completed", startedAt: 1700000000000,
+      originSessionKey: "agent:main:cron:scheduled-investigation",
+      launchProvenance: "human-approved-plan-offer",
+      route: { provider: "telegram", target: "synthetic" },
+    });
+    session.taskOutcome = createTaskOutcomeReport({
+      executionCycle: executionCycle(session), task: "completed",
+      checks: [{ name: "review", scope: "investigation", required: true, status: "passed", stage: "review",
+        evidence: "Reviewed the investigation findings", source: "reviewed_receipt", exitCode: 0 }],
+      repositories: [], blockers: [], remainingWork: [], summary: "The investigation is complete.",
+    }, { source: "orchestrator" });
+    const recorder = terminalRecorder();
+    recorder.service.emitCompleted(session);
+    const request = recorder.requests[0];
+    assert.equal(request.label, "completed");
+    assert.equal(request.notifyUser, "always");
+    assert.equal(request.completionWakeSummaryRequired, true);
+    assert.ok(request.wakeMessageOnNotifySuccess);
+  });
+
   it("skips worktree terminal handling for goal-owned sessions", async () => {
     const clearedRetryTimers: string[] = [];
     let worktreeCalls = 0;
