@@ -13,6 +13,14 @@ export function hasScheduledSessionOrigin(originSessionKey: string | undefined):
   return /^agent:[^:]+:cron:/.test(originSessionKey?.trim() ?? "");
 }
 
+/** An accepted plan offer requests a result even when the investigation came from cron. */
+export function hasUnattendedScheduledOrigin(
+  session: Pick<SessionRouteSource, "originSessionKey"> & { launchProvenance?: string },
+): boolean {
+  return hasScheduledSessionOrigin(session.originSessionKey)
+    && session.launchProvenance !== "human-approved-plan-offer";
+}
+
 const KNOWN_SESSION_ROUTE_PROVIDERS = new Set([
   "telegram",
   "discord",
