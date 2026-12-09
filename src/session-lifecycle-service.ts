@@ -10,7 +10,7 @@ import {
   buildWaitingForInputPayload,
   getStoppedStatusLabel,
 } from "./session-notification-builder";
-import { resolveNotificationRoute } from "./session-route";
+import { hasScheduledSessionOrigin, resolveNotificationRoute } from "./session-route";
 import {
   buildPlanApprovalDeliveryFailureWake,
   buildPlanApprovalWakeText,
@@ -753,6 +753,12 @@ export class SessionLifecycleService {
   emitCompleted(session: Session, options: { userNoticeOnly?: boolean; note?: string; summary?: string; forceUnverified?: boolean } = {}): void {
     const report = session.taskOutcome;
     const verified = !options.forceUnverified && hasVerifiedTaskOutcome(session);
+    if (verified && hasScheduledSessionOrigin(session.originSessionKey)) {
+      // The reviewed outcome is already in the session store. Worktree
+      // decisions use their own notifications. Do not enqueue a chat turn
+      // that would report this same result again.
+      return;
+    }
     const preview = this.deps.getOutputPreview(session);
     // `userNoticeOnly`: another notice already woke the orchestrator for this terminal cycle.
     const followupSummaryRequired = !options.userNoticeOnly && !options.summary && this.shouldRequestCompletionFollowup(session);

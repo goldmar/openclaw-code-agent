@@ -3,6 +3,7 @@ import { formatHarnessModelLabel } from "./session-display";
 import { formatResumedLaunchMessage } from "./launch-summary";
 import type { SessionConfig, SessionStatus } from "./types";
 import { createLogger } from "./logger";
+import { hasScheduledSessionOrigin } from "./session-route";
 
 const log = createLogger("session-runtime-bootstrap-service");
 
@@ -67,7 +68,8 @@ export class SessionRuntimeBootstrapService {
       void session.start();
     }
 
-    if (options.notifyLaunch !== false) {
+    const scheduledResume = Boolean(session.resumeSessionId) && hasScheduledSessionOrigin(config.originSessionKey);
+    if (options.notifyLaunch !== false && !scheduledResume) {
       const notification = await this.buildLaunchNotification(session);
       // Building the label awaits git; a session stopped meanwhile (for example by
       // shutdown) must not announce its launch after its stop notice.

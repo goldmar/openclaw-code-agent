@@ -72,7 +72,7 @@ import { SessionRuntimeBootstrapService } from "./session-runtime-bootstrap-serv
 import { buildFailedPlanResumeRollbackState, buildResumedPlanState } from "./plan-decision-state";
 import { SessionWorktreeMessageService } from "./session-worktree-message-service";
 import { getSessionOutputPreview } from "./session-output-preview";
-import { formatOriginRouteWakeBlock } from "./session-route";
+import { formatOriginRouteWakeBlock, hasScheduledSessionOrigin } from "./session-route";
 import {
   buildPlanApprovalDeliveryFailureWake,
   buildPlanApprovalWakeText,
@@ -2251,7 +2251,10 @@ export class SessionManager {
     }
     const unsettled = !target.autoMergeParentSessionId && reviewer.source !== "goal_controller" && report.task === "completed"
       && !(await this.followThroughTaskOutcome(ref, target, report, sameCycle, current));
-    return `Task outcome recorded: ${report.task}; verification ${report.verification}. ${report.task === "completed" ? "Integration remains subject to repository policy and existing authority." : "The work is preserved; no integration decision was requested."}${unsettled ? " Integration follow-through did not settle; the work is preserved. Resolve the reported problem, then submit the same report again to retry." : ""}`;
+    const reviewedSummary = hasScheduledSessionOrigin(target.originSessionKey) && hasVerifiedTaskOutcome(target)
+      ? ` Reviewed summary: ${report.summary}`
+      : "";
+    return `Task outcome recorded: ${report.task}; verification ${report.verification}. ${report.task === "completed" ? "Integration remains subject to repository policy and existing authority." : "The work is preserved; no integration decision was requested."}${unsettled ? " Integration follow-through did not settle; the work is preserved. Resolve the reported problem, then submit the same report again to retry." : ""}${reviewedSummary}`;
   }
 
   private taskOutcomeTarget(ref: string, active: Session | undefined, saved: PersistedSessionInfo | undefined): Session {

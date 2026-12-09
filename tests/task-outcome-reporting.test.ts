@@ -17,7 +17,7 @@ import { getSessionOutputText, getSessionsListingText } from "../src/application
 const cleanups: Array<() => void> = [];
 afterEach(() => { while (cleanups.length) cleanups.pop()!(); });
 
-function fixture() {
+function fixture(originSessionKey?: string) {
   const dir = mkdtempSync(join(tmpdir(), "oca-task-report-"));
   const git = (...args: string[]) => execFileSync("git", args, { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
   git("init", "-b", "main");
@@ -25,7 +25,7 @@ function fixture() {
   const sm = new SessionManager(5, 50, { store: { indexPath: join(dir, ".git", "sessions.json") } });
   const session: Session = createStubSession({ id: "report-task", name: "report-task", status: "completed",
     lifecycle: "terminal", startedAt: 100, completedAt: 200, duration: 100, costUsd: 0, prompt: "Complete the requested change",
-    workdir: dir, worktreeStrategy: "manual", getOutput: () => ["Harness exited zero; work may remain."],
+    workdir: dir, worktreeStrategy: "manual", originSessionKey, getOutput: () => ["Harness exited zero; work may remain."],
     noteOutcomeSeen: () => false });
   // The fake session replaces only the harness execution boundary; report
   // validation, state synchronization, presentation and orchestration are real.
@@ -79,6 +79,16 @@ describe("reviewed task outcome reporting", () => {
     assert.match(await f.sm.reportTaskOutcome(f.session.id, f.input(), { source: "orchestrator" }), /already recorded/);
     assert.equal(f.notifications.length, 1);
     assert.equal(f.strategies(), 1);
+  });
+
+  it("keeps a verified scheduled result discoverable without another chat message or wake", async () => {
+    const f = fixture("agent:main:cron:scheduled-check");
+    const result = await f.sm.reportTaskOutcome(f.session.id, f.input(), { source: "orchestrator" });
+    assert.match(result, /Reviewed summary: Requested changes and checks were reviewed\./);
+    assert.equal(hasVerifiedTaskOutcome(f.session), true);
+    assert.equal(f.notifications.length, 0);
+    assert.equal(f.strategies(), 1);
+    assert.match(getSessionOutputText(f.sm, f.session.id, { full: true }), /Requested changes and checks were reviewed\./);
   });
 
   it("lets an identical report retry follow-through that stopped on a transient failure", async () => {

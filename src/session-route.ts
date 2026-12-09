@@ -8,6 +8,11 @@ export interface SessionRouteSource {
   originSessionKey?: string;
 }
 
+/** Scheduled sessions have no foreground caller for routine status updates. */
+export function hasScheduledSessionOrigin(originSessionKey: string | undefined): boolean {
+  return /^agent:[^:]+:cron:/.test(originSessionKey?.trim() ?? "");
+}
+
 const KNOWN_SESSION_ROUTE_PROVIDERS = new Set([
   "telegram",
   "discord",
