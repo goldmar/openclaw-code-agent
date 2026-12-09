@@ -479,6 +479,9 @@ export interface SessionConfig {
 /** Plan-approval policy for orchestrator wake flows. */
 export type PlanApprovalMode = "approve" | "ask" | "delegate";
 
+/** Delivery policy for routine events from unattended scheduled sessions. */
+export type ScheduledNotificationsMode = "chat" | "quiet";
+
 /** Plugin-level configuration loaded from openclaw config schema. */
 export interface PluginConfig {
   maxSessions: number;
@@ -502,6 +505,7 @@ export interface PluginConfig {
    * (default true). `false` disables update checks, installs, and restarts.
    */
   autoUpdate: boolean;
+  scheduledNotifications: ScheduledNotificationsMode;
   /**
    * Repository git hooks during OCA's own merge, rebase, commit, push and
    * worktree git operations: "run" (default) or "skip" (`core.hooksPath=/dev/null`).
@@ -568,6 +572,7 @@ export interface RawPluginConfig {
   worktreeDir?: string;
   /** Update check with button-confirmed install/restart; default true. */
   autoUpdate?: boolean;
+  scheduledNotifications?: ScheduledNotificationsMode;
   /** Repository git hooks during OCA git operations; default "run". */
   worktreeGitHooks?: WorktreeGitHooksMode;
   /** Operator-approved goal verifier commands (exact strings). */

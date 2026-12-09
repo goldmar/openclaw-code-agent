@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [6.0.6] - 2026-12-09
+
+### Fixed
+
+- Keep routine scheduled session notices in chat by default. Set `scheduledNotifications: "quiet"` to save routine resumes and verified unattended completions in private, deduplicated local receipts. Questions, approvals, failures, unverified results, and results from approved investigations remain eligible for chat. Quiet mode acknowledges answer buttons and omits a duplicate final confirmation.
+
+### Verification and compatibility
+
+- No configuration migration or compatibility-floor change. Restart the Gateway after upgrading the plugin.
+
 ## [6.0.5] - 2026-12-04
 
 ### Fixed
@@ -1315,7 +1325,8 @@ Compatibility evidence must identify the OCA commit and published OpenClaw packa
 - Default Codex approval policy to `on-request`.
 - Raised the default session limit.
 
-[Unreleased]: https://github.com/goldmar/openclaw-code-agent/compare/v5.2.0...HEAD
+[Unreleased]: https://github.com/goldmar/openclaw-code-agent/compare/v6.0.6...HEAD
+[6.0.6]: https://github.com/goldmar/openclaw-code-agent/compare/v6.0.5...v6.0.6
 [5.2.0]: https://github.com/goldmar/openclaw-code-agent/compare/v5.1.0...v5.2.0
 [5.1.0]: https://github.com/goldmar/openclaw-code-agent/compare/v5.0.1...v5.1.0
 [5.0.1]: https://github.com/goldmar/openclaw-code-agent/compare/v5.0.0...v5.0.1

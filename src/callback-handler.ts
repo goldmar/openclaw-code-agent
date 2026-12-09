@@ -24,7 +24,7 @@ import { userGoalStatusWord } from "./application/session-control";
 import { processShared } from "./process-runtime";
 import { callbackMatchesTokenRoute, type CallbackConversation } from "./callback-route-binding";
 import { alreadyResolvedReply } from "./session-worktree-decision-service";
-import { hasScheduledSessionOrigin } from "./session-route";
+import { usesQuietScheduledNotifications } from "./scheduled-results";
 
 const log = createLogger("callback-handler");
 
@@ -992,7 +992,7 @@ export function createCallbackHandler(
         await clearInteractiveState(ctx, { alreadyAcknowledged: callbackAcknowledged });
         const moreInputRequired = !forwardedToResumedSession
           && (sessionManager.pendingInputSubmissionRequiresMore?.(sessionId) ?? false);
-        if (moreInputRequired || !hasScheduledSessionOrigin(actionSession?.originSessionKey)) {
+        if (moreInputRequired || !usesQuietScheduledNotifications(actionSession)) {
           await replyText(ctx, formatAnswerConfirmation(actionSessionName, token, { forwardedToResumedSession, moreInputRequired }));
         }
         return { handled: true };

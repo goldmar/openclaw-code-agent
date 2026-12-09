@@ -10,7 +10,8 @@ import {
   buildWaitingForInputPayload,
   getStoppedStatusLabel,
 } from "./session-notification-builder";
-import { hasUnattendedScheduledOrigin, resolveNotificationRoute } from "./session-route";
+import { resolveNotificationRoute } from "./session-route";
+import { saveQuietScheduledResult } from "./scheduled-results";
 import {
   buildPlanApprovalDeliveryFailureWake,
   buildPlanApprovalWakeText,
@@ -753,12 +754,9 @@ export class SessionLifecycleService {
   emitCompleted(session: Session, options: { userNoticeOnly?: boolean; note?: string; summary?: string; forceUnverified?: boolean } = {}): void {
     const report = session.taskOutcome;
     const verified = !options.forceUnverified && hasVerifiedTaskOutcome(session);
-    if (verified && hasUnattendedScheduledOrigin(session)) {
-      // The reviewed outcome is already in the session store. Worktree
-      // decisions use their own notifications. Do not enqueue a chat turn
-      // that would report this same result again.
-      return;
-    }
+    const isCurrent = () => this.deps.isCurrentSessionCycle?.(session) !== false
+      && session.taskOutcome === report && this.deps.isCurrentTaskOutcome?.(session, report) !== false;
+    if (verified && isCurrent() && saveQuietScheduledResult(session, "completed")) return;
     const preview = this.deps.getOutputPreview(session);
     // `userNoticeOnly`: another notice already woke the orchestrator for this terminal cycle.
     const followupSummaryRequired = !options.userNoticeOnly && !options.summary && this.shouldRequestCompletionFollowup(session);
@@ -789,8 +787,7 @@ export class SessionLifecycleService {
       completionWakeOutcomeKey: terminalOutcomeKey,
       requireDirectUserNotification: true,
       buttons: verified ? undefined : this.deps.getResumeButtons(session.id, session),
-      shouldDispatch: () => this.deps.isCurrentSessionCycle?.(session) !== false
-        && session.taskOutcome === report && this.deps.isCurrentTaskOutcome?.(session, report) !== false,
+      shouldDispatch: isCurrent,
       wakeMessageOnNotifySuccess: followupSummaryRequired ? payload.wakeMessageOnNotifySuccess : undefined,
       wakeMessageOnNotifyFailed: followupSummaryRequired ? payload.wakeMessageOnNotifyFailed : undefined,
       ...(followupSummaryRequired ? this.launchOutcomeWakeDeferral(session, "completed") : {}),
