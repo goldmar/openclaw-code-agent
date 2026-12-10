@@ -30,7 +30,7 @@ overrides:
   "@modelcontextprotocol/sdk@<1.32.1": 1.32.1
   # Patch the exact Zod 4.6.5 dependency in both pinned OpenClaw dev hosts.
   zod@>=4.0.0 <4.6.7: 4.6.7
-  ip-address@<10.7.6: 10.7.6
+  ip-address@<10.7.7: 10.7.7
   fast-uri@<3.1.9: 3.1.9
   qs@<6.17.1: 6.17.1
   proxy-addr@<2.0.8: 2.0.8
