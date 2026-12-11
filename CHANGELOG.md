@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Treat a completion wake that OpenClaw refuses with `INVALID_REQUEST` and `send blocked by session policy` (`session.sendPolicy` denies the session key) as not submitted. OCA does not resend it or queue a fallback, journals it as unsubmitted, and keeps the follow-up pending with the typed reason `send_policy_denied` until the next Gateway start. Before, the wake stayed in an unknown state without a reason.
+
 ## [6.0.6] - 2026-12-09
 
 ### Fixed

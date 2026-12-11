@@ -8,7 +8,7 @@ import {
 } from "../src/direct-notification-transport";
 import { setPluginRuntime } from "../src/runtime-store";
 import { buildWaitingForInputPayload } from "../src/session-notification-builders/waiting";
-import { isBindingAdapterUnavailableRefusal, wakeDeliveryExecutorInternals } from "../src/wake-delivery-executor";
+import { isBindingAdapterUnavailableRefusal, isSessionSendPolicyRefusal, wakeDeliveryExecutorInternals } from "../src/wake-delivery-executor";
 import { computeSessionMetrics } from "../src/session-metrics";
 import { formatStats } from "../src/format";
 import { ROUTED_REPLY_RULE } from "../src/session-route";
@@ -2792,6 +2792,85 @@ describe("WakeDispatcher", () => {
       assert.equal(calls.some((call) => call.kind === "system-event"), false);
       assert.deepEqual(heartbeats, []);
       dispatcher.dispose();
+    });
+
+    function sendPolicyError(): Error {
+      return Object.assign(new Error("send blocked by session policy"), { code: "INVALID_REQUEST", gatewayCode: "INVALID_REQUEST" });
+    }
+
+    it("classifies only the structured send-policy refusal as definite", () => {
+      assert.equal(isSessionSendPolicyRefusal(sendPolicyError()), true);
+      assert.equal(isSessionSendPolicyRefusal(Object.assign(new Error("send blocked by session policy"), { code: "INVALID_REQUEST" })), true);
+      assert.equal(isSessionSendPolicyRefusal(Object.assign(new Error("send blocked by session policy"), { code: "UNAVAILABLE", gatewayCode: "UNAVAILABLE" })), false);
+      assert.equal(isSessionSendPolicyRefusal(Object.assign(new Error("send blocked by session policy"), { code: 1 })), false);
+      assert.equal(isSessionSendPolicyRefusal(Object.assign(new Error("send blocked by session policy now"), { code: "INVALID_REQUEST" })), false);
+      assert.equal(isSessionSendPolicyRefusal(Object.assign(new Error("Error: send blocked by session policy"), { code: "INVALID_REQUEST" })), false);
+      assert.equal(isSessionSendPolicyRefusal(new Error("send blocked by session policy")), false);
+    });
+
+    it("keeps a send-policy refusal unsubmitted and typed, without a resend or fallback", async () => {
+      refuseChatSends(Number.POSITIVE_INFINITY, sendPolicyError);
+      const persisted = recoverableRow("policy-denied", { completionWakeSubmissionState: "not_submitted", completionWakeMessage: ROUTED_REPLY_RULE });
+      const service = new SessionNotificationService(createDispatcher(),
+        (_ref, patch) => { Object.assign(persisted, patch); },
+        { getPersistedSession: () => persisted });
+      service.recoverAdmittedCompletionWakes([persisted]);
+      await waitFor(() => persisted.completionWakePendingReason === "send_policy_denied"
+        && persisted.deliveryState === "wake_pending", "refusal journaled");
+      await new Promise((resolve) => originalSetTimeout(resolve, 50));
+      assert.equal(calls.length, 1, "no resend");
+      assert.equal(persisted.completionWakeSubmissionState, "not_submitted");
+      assert.equal(persisted.completionWakeSummaryRequired, true);
+      assert.equal(persisted.completionWakeSucceededAt, undefined);
+      assert.equal(calls.some((call) => call.kind === "system-event"), false);
+      assert.deepEqual(heartbeats, []);
+      assert.match(formatStats(computeSessionMetrics([persisted], []), 0, []), /send_policy_denied: 1/);
+      service.dispose();
+
+      calls = [];
+      refuseChatSends(Number.POSITIVE_INFINITY, sendPolicyError);
+      const direct = createDispatcher();
+      const ambiguous: Array<[string, string | undefined]> = [];
+      const rejected: string[] = [];
+      direct.dispatchSessionNotification({ id: "policy-hooks", route: buildRoute() } as any, {
+        label: "completed", wakeMessage: ROUTED_REPLY_RULE, notifyUser: "never", completionWakeSummaryRequired: true,
+        idempotencyKey: "policy-hooks-run",
+        hooks: {
+          onWakeAdmissionRejected: (runId) => { rejected.push(runId); },
+          onWakeAmbiguous: (reason, pendingReason) => { ambiguous.push([reason, pendingReason]); },
+        },
+      });
+      await waitFor(() => ambiguous.length === 1, "refusal reported");
+      assert.deepEqual(ambiguous, [["completion wake was rejected before admission", "send_policy_denied"]]);
+      assert.deepEqual(rejected, ["policy-hooks-run"]);
+      assert.equal(calls.filter((call) => call.kind === "chat-send").length, 1);
+      assert.equal(calls.some((call) => call.kind === "system-event"), false);
+      direct.dispose();
+    });
+
+    it("keeps the send-policy text unknown on the CLI path and under another code", async () => {
+      rules = [{ match: (call) => call.kind === "chat-send", outcome: "failed", error: "send blocked by session policy" }];
+      const cli = createDispatcher();
+      const cliAmbiguous: Array<string | undefined> = [];
+      cli.dispatchSessionNotification({ id: "policy-cli", route: buildRoute() } as any, {
+        label: "waiting", wakeMessage: "Waiting for your input", notifyUser: "never",
+        hooks: { onWakeAmbiguous: (_reason, pendingReason) => { cliAmbiguous.push(pendingReason); } },
+      });
+      await waitFor(() => cliAmbiguous.length === 1, "CLI failure kept unknown");
+      assert.deepEqual(cliAmbiguous, [undefined]);
+      cli.dispose();
+
+      calls = [];
+      refuseChatSends(1, () => Object.assign(new Error("send blocked by session policy"), { code: "UNAVAILABLE", gatewayCode: "UNAVAILABLE" }));
+      const other = createDispatcher();
+      const ambiguous: Array<string | undefined> = [];
+      other.dispatchSessionNotification({ id: "policy-other-code", route: buildRoute() } as any, {
+        label: "completed", wakeMessage: ROUTED_REPLY_RULE, notifyUser: "never", completionWakeSummaryRequired: true,
+        hooks: { onWakeAmbiguous: (_reason, pendingReason) => { ambiguous.push(pendingReason); } },
+      });
+      await waitFor(() => ambiguous.length === 1, "other code kept unknown");
+      assert.deepEqual(ambiguous, [undefined]);
+      other.dispose();
     });
 
     it("resends the same identity after a restart between the refusal and the resend", async () => {
