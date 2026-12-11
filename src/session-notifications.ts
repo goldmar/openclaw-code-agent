@@ -142,6 +142,15 @@ export class SessionNotificationService {
   private readonly confirmCompletionWakeAdmission?: SessionNotificationServiceOptions["confirmCompletionWakeAdmission"];
   private readonly confirmNotificationInjection?: SessionNotificationServiceOptions["confirmNotificationInjection"];
   private readonly observedCompletionRuns = new Set<string>();
+  /**
+   * Wakes the host refused because `session.sendPolicy` denies the session key.
+   * The same identity is not sent again in this Gateway lifetime; the next
+   * Gateway start builds a new service and retries it through recovery. A plugin
+   * hot reload also builds a new service, so it can resend once in the same
+   * lifetime; the refusal is pre-admission (no run, no delivery), so that costs
+   * at most one more refusal.
+   */
+  private readonly sendPolicyDeniedRuns = new Set<string>();
 
   constructor(
     private readonly wakeDispatcher: WakeDispatcher,
@@ -193,6 +202,7 @@ export class SessionNotificationService {
       && persistedSession?.completionWakeSubmissionState === "not_submitted"
       && persistedSession.completionWakeMessage?.trim());
     if (observationKey && this.observedCompletionRuns.has(observationKey)) return;
+    if (observationKey && retryUnsubmittedWake && this.sendPolicyDeniedRuns.has(observationKey)) return;
     if (admittedRunId) {
       // The canonical notification may already be delivered. Recover only the
       // admitted wake, without repeating that notification or admitting a turn.
@@ -477,6 +487,9 @@ export class SessionNotificationService {
       onWakeRefusedBeforeAdmission: (runId, reason) => {
         // The host refused this identity before admission. Until the bounded
         // resend journals it again, a restart may retry it with the same identity.
+        if (reason === "send_policy_denied" && completionOutcomeKey) {
+          this.sendPolicyDeniedRuns.add(`${deliveryRef}:${completionOutcomeKey}:${runId}`);
+        }
         const current = this.getPersistedSession?.(deliveryRef);
         if (current?.completionWakeRunId === runId && current.completionWakeOutcomeKey === completionOutcomeKey) {
           this.applyPersistedPatch(deliveryRef, {

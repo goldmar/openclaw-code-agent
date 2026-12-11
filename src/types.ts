@@ -769,8 +769,11 @@ export interface RepoPolicyRecord {
  *   the run's `ok` status from saved history but carries no delivery receipt.
  * - `binding_adapter_unavailable`: the host refused `chat.send` before admission
  *   because the channel binding adapter was not ready; bounded retries ran out.
+ * - `send_policy_denied`: the host refused `chat.send` before admission because
+ *   `session.sendPolicy` denies the session key (`send blocked by session policy`);
+ *   it is not resent within this Gateway lifetime.
  */
-export type CompletionWakePendingReason = "restored_without_receipt" | "binding_adapter_unavailable";
+export type CompletionWakePendingReason = "restored_without_receipt" | "binding_adapter_unavailable" | "send_policy_denied";
 
 export interface SessionMetrics {
   totalCostUsd: number;

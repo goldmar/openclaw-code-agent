@@ -409,6 +409,7 @@ export class WakeDispatcher {
           },
         onAmbiguousResult: (reason) => onAmbiguous(ambiguityReason, reason ?? pendingReason),
         ...(!observeOnly ? {
+          trackSendPolicyRefusal: Boolean(successValidator),
           onAdmissionRejected: () => wakeHooks?.onWakeAdmissionRejected?.(submittedRunId),
           onRefusedBeforeAdmission: (reason: CompletionWakePendingReason) => {
             pendingReason = reason;

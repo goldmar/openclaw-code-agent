@@ -415,6 +415,7 @@ describe("SessionStore persisted compatibility", () => {
       completionWakeRoutedReply: false,
       completionWakeMessage: "Summarize the finished task.",
       completionWakeSubmissionState: "not_submitted",
+      completionWakePendingReason: "send_policy_denied",
       completionWakeSummaryFact: { required: true, producer: "legacy", fallbackFingerprint: "the original completion fingerprint" },
       costUsd: 0,
     }]);
@@ -431,6 +432,7 @@ describe("SessionStore persisted compatibility", () => {
     assert.equal(store.getPersistedSession("merged-followup")?.completionWakeRoutedReply, false);
     assert.equal(store.getPersistedSession("merged-followup")?.completionWakeMessage, "Summarize the finished task.");
     assert.equal(store.getPersistedSession("merged-followup")?.completionWakeSubmissionState, "not_submitted");
+    assert.equal(store.getPersistedSession("merged-followup")?.completionWakePendingReason, "send_policy_denied");
     assert.equal(store.getPersistedSession("merged-followup")?.completionWakeSummaryFact?.producer, "legacy");
     assert.equal(store.getPersistedSession("merged-followup")?.completionWakeSummaryFact?.fallbackFingerprint, "the original completion fingerprint");
     assert.equal(

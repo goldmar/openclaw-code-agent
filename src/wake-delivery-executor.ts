@@ -56,6 +56,12 @@ type ExecuteOptions = {
   /** Awaited before each such retry, for example to journal the identity again. */
   beforeResubmit?: () => void | Promise<void>;
   onFinalFailure?: () => void;
+  /**
+   * The caller tracks this send as a completion wake with a persisted identity,
+   * so a send-policy refusal is journaled as not submitted instead of falling
+   * back to another delivery path. Other wakes keep their old failure handling.
+   */
+  trackSendPolicyRefusal?: boolean;
   successValidator?: (stdout: string) => DispatchSuccessValidationResult | Promise<DispatchSuccessValidationResult>;
   shouldContinue?: () => boolean;
   terminalOnFailure?: boolean;
@@ -109,6 +115,24 @@ export function isBindingAdapterUnavailableRefusal(err: unknown): boolean {
     ? record.details as Record<string, unknown> : undefined;
   if (details?.code === "BINDING_ADAPTER_UNAVAILABLE") return true;
   return BINDING_ADAPTER_UNAVAILABLE_MESSAGE.test(errorMessage(err));
+}
+
+/** The message OpenClaw 2026.12.x sends when `session.sendPolicy` denies the session key. */
+const SESSION_SEND_POLICY_MESSAGE = "send blocked by session policy";
+
+/**
+ * True when the host refused `chat.send` because `session.sendPolicy` denies
+ * the session key. The host checks this before dedupe and admission, answers
+ * `INVALID_REQUEST`, and creates neither a run nor an idempotency entry, so the
+ * refusal is definite. Only a structured Gateway error with code
+ * `INVALID_REQUEST` and exactly this message qualifies: the CLI path reports a
+ * process exit code, and the same text under another code is not this refusal.
+ */
+export function isSessionSendPolicyRefusal(err: unknown): boolean {
+  const record = err && typeof err === "object" ? err as Record<string, unknown> : undefined;
+  const code = record?.gatewayCode ?? record?.code;
+  if (code !== "INVALID_REQUEST") return false;
+  return errorMessage(err) === SESSION_SEND_POLICY_MESSAGE;
 }
 
 type RetryTimerEntry = {
@@ -313,6 +337,24 @@ export class WakeDeliveryExecutor {
         }
         if (opts.target === "chat.send" && opts.gatewayRpc && isBindingAdapterUnavailableRefusal(err)) {
           this.retryBindingRefusal(args, opts, attempt, elapsedMs, `${errorMessage(err)}${stderrSuffix}`, onSettled);
+          return;
+        }
+        if (opts.target === "chat.send" && opts.gatewayRpc && opts.trackSendPolicyRefusal === true
+          && isSessionSendPolicyRefusal(err)) {
+          // Definite and pre-admission: no run exists, so a resend cannot help
+          // within this Gateway lifetime. Keep the wake pending, typed and unsubmitted.
+          const reason: CompletionWakePendingReason = "send_policy_denied";
+          try { opts.onRefusedBeforeAdmission?.(reason); }
+          catch { /* Bookkeeping must not turn a known refusal into an unknown outcome. */ }
+          this.log("error", "dispatch_failed", {
+            label: opts.label, sessionId: opts.sessionId, target: opts.target, phase: opts.phase,
+            messageKind: opts.messageKind, route: opts.routeSummary, ...opts.dispatchContext,
+            attempt, maxAttempts, elapsedMs, error: `${errorMessage(err)}${stderrSuffix}`,
+            pendingReason: reason, terminal: true, refusedBeforeAdmission: true,
+          });
+          opts.onAdmissionRejected?.();
+          opts.onFinalFailure?.();
+          onSettled?.();
           return;
         }
         const definitelyRejected = (err as NodeJS.ErrnoException).code === "ENOENT"
