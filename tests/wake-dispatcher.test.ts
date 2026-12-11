@@ -2873,21 +2873,27 @@ describe("WakeDispatcher", () => {
       direct.dispose();
     });
 
-    it("leaves a non-completion wake on its old failure path after a send-policy refusal", async () => {
+    it("leaves a WebChat plan-approval wake on its old failure path after a send-policy refusal", async () => {
+      // A WebChat route sends through the SDK, so the refusal stub runs.
       refuseChatSends(Number.POSITIVE_INFINITY, sendPolicyError);
       const dispatcher = createDispatcher();
       const ambiguous: Array<string | undefined> = [];
       const refused: string[] = [];
-      dispatcher.dispatchSessionNotification({ id: "policy-plan", route: buildRoute() } as any, {
+      dispatcher.dispatchSessionNotification({
+        id: "policy-plan",
+        route: buildRoute({ provider: "webchat", target: "agent:main:main", sessionKey: "agent:main:main", accountId: undefined, threadId: undefined }),
+      } as any, {
         label: "plan-approval", wakeMessage: "Plan approved.", notifyUser: "never",
         hooks: {
           onWakeRefusedBeforeAdmission: (runId) => { refused.push(runId); },
           onWakeAmbiguous: (_reason, pendingReason) => { ambiguous.push(pendingReason); },
         },
       });
-      await new Promise((resolve) => originalSetTimeout(resolve, 150));
+      await waitFor(() => ambiguous.length === 1, "ambiguity reported");
+      await new Promise((resolve) => originalSetTimeout(resolve, 50));
+      assert.deepEqual(calls.map((call) => call.kind), ["chat-send"], "the SDK stub ran once; no system event");
+      assert.deepEqual(ambiguous, [undefined], "no typed reason");
       assert.deepEqual(refused, [], "not treated as a refused completion wake");
-      assert.deepEqual(calls.map((call) => call.kind), ["chat-send"], "one send, no fallback system event");
       assert.deepEqual(heartbeats, []);
       dispatcher.dispose();
     });

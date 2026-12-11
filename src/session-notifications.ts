@@ -145,7 +145,10 @@ export class SessionNotificationService {
   /**
    * Wakes the host refused because `session.sendPolicy` denies the session key.
    * The same identity is not sent again in this Gateway lifetime; the next
-   * Gateway start builds a new service and retries it through recovery.
+   * Gateway start builds a new service and retries it through recovery. A plugin
+   * hot reload also builds a new service, so it can resend once in the same
+   * lifetime; the refusal is pre-admission (no run, no delivery), so that costs
+   * at most one more refusal.
    */
   private readonly sendPolicyDeniedRuns = new Set<string>();
 
