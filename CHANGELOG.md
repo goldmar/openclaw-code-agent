@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- After a Gateway restart, retry interrupted `agent.wait` reads for the saved completion run. Stop after four reads. Show `recovery_wait_exhausted` in `agent_stats` if the reads keep failing, timing out or returning a queued status. Keep the follow-up pending without another send. Stop polling on a mismatched run ID.
+
 ## [6.0.7] - 2026-12-11
 
 ### Fixed

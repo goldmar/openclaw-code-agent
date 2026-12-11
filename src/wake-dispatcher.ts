@@ -117,7 +117,7 @@ export function validateCompletionFollowupWakeSuccess(
   const result = parseWakeResult(stdout);
   if (!result || typeof result.runId !== "string" || !result.runId.trim()
     || (expectedRunId !== undefined && result.runId !== expectedRunId)
-    || !["ok", "error", "timeout"].includes(String(result.status))) {
+    || (result.status !== "ok" && result.status !== "error" && result.status !== "timeout")) {
     return { outcome: "ambiguous", reason: "completion wake has no matching terminal run result" };
   }
   const receipt = asRecord(result.terminalReceipt);
@@ -296,33 +296,55 @@ export class WakeDispatcher {
     };
     const observeOnly = Boolean(admittedWakeRunId && !retryUnsubmittedWake);
     const observeRun = async (runId: string): Promise<DispatchSuccessValidationResult> => {
-      try {
-        for (let observation = 0; observation < 3; observation += 1) {
-          if (this.disposed || this.stopping || shouldContinue?.() === false) {
-            return { outcome: "ambiguous", reason: "completion wake observation interrupted" };
-          }
-          const stdout = await this.executor.request(this.transport.buildAgentWaitArgs(runId));
-          const validation = validateCompletionFollowupWakeSuccess(stdout, routedReply, runId, observeOnly);
-          const result = parseWakeResult(stdout);
-          if (validation.outcome === "success" || !result
-            || !["timeout", "pending"].includes(String(result.status)) || observation === 2) {
-            return validation;
-          }
-          // Queued turns can return pending immediately. Bound observation and
-          // use the owned timer set so Gateway stop interrupts the wait.
+      // Only recovery can retry a failed CLI read. Count it against the
+      // same budget as a queue response or timeout for this saved run.
+      const limit = observeOnly ? 4 : 3;
+      for (let observation = 0; observation < limit; observation += 1) {
+        if (observation > 0 && !this.disposed && !this.stopping) {
+          // A queued turn can return pending immediately.
           await new Promise<void>((resolve) => this.deferWake(resolve, 2000));
         }
-        return { outcome: "ambiguous", reason: "completion wake terminal observation timed out" };
-      } catch {
-        return { outcome: "ambiguous", reason: "completion wake terminal observation failed" };
+        if (this.disposed || this.stopping || shouldContinue?.() === false) {
+          return { outcome: "ambiguous", reason: "completion wake observation interrupted" };
+        }
+        let stdout: string;
+        try {
+          stdout = await this.executor.request(this.transport.buildAgentWaitArgs(runId));
+        } catch {
+          if (observeOnly) continue;
+          return { outcome: "ambiguous", reason: "completion wake terminal observation failed" };
+        }
+        const validation = validateCompletionFollowupWakeSuccess(stdout, routedReply, runId, observeOnly);
+        const result = parseWakeResult(stdout);
+        if (validation.outcome === "success" || result?.runId !== runId
+          || (result.status !== "timeout" && result.status !== "pending")) {
+          return validation;
+        }
+        if (!observeOnly && observation === limit - 1) return validation;
       }
+      return {
+        outcome: "ambiguous",
+        reason: "recovery could not confirm completion wake delivery within the observation limit",
+        pendingReason: "recovery_wait_exhausted",
+      };
     };
     if (observeOnly && this.stopping) {
       onAmbiguous("gateway stopped while an admitted completion wake was pending");
       return;
     }
+    if (observeOnly) {
+      // Never enter submission or fallback handling for an uncertain run.
+      void observeRun(admittedWakeRunId!).then((validation) => {
+        if (this.disposed || this.stopping || shouldContinue?.() === false) return;
+        if (validation.outcome === "success") onSuccess?.();
+        else if (validation.outcome === "ambiguous") onAmbiguous(validation.reason, validation.pendingReason);
+      }).catch(() => {
+        log.warn("[WakeDispatcher] Could not record completion wake recovery.");
+      });
+      return;
+    }
     const sessionKey = route?.sessionKey?.trim();
-    if ((!sessionKey || this.stopping) && !observeOnly) {
+    if (!sessionKey || this.stopping) {
       if (admittedWakeRunId) {
         wakeHooks?.onWakeAdmissionRejected?.(admittedWakeRunId);
         onAmbiguous("gateway unavailable before the retained wake could be submitted");
@@ -354,16 +376,13 @@ export class WakeDispatcher {
       return validation;
     };
     const submittedRunId = admittedWakeRunId ?? idempotencyKey ?? randomUUID();
-    const explicitOrigin = !observeOnly && route && (route.channel === "webchat" || text.includes(ROUTED_REPLY_RULE))
+    const explicitOrigin = route && (route.channel === "webchat" || text.includes(ROUTED_REPLY_RULE))
       ? route : undefined;
     // WebChat final events are visible internally without automatic channel
     // delivery. Explicit deliver=true would switch the host out of its internal
     // source policy and could require an external message-tool reply.
     const deliver = route?.channel !== "webchat" && !text.includes(ROUTED_REPLY_RULE);
-    const args = observeOnly
-      ? this.transport.buildAgentWaitArgs(admittedWakeRunId!)
-      : this.transport.buildChatSendArgs(sessionKey!, text, deliver, submittedRunId,
-        explicitOrigin);
+    const args = this.transport.buildChatSendArgs(sessionKey, text, deliver, submittedRunId, explicitOrigin);
     const dispatch = (): void => this.executor.execute(
       // Routed external wakes send with the message tool; WebChat keeps the
       // host's internal final-event path. Both suppress automatic channel delivery.
@@ -378,7 +397,7 @@ export class WakeDispatcher {
         ...(explicitOrigin ? {
           gatewayRpc: {
             method: "chat.send" as const,
-            params: this.transport.buildChatSendParams(sessionKey!, text, deliver, submittedRunId, explicitOrigin),
+            params: this.transport.buildChatSendParams(sessionKey, text, deliver, submittedRunId, explicitOrigin),
           },
         } : {}),
         dispatchContext: this.buildDispatchContext({
@@ -388,49 +407,36 @@ export class WakeDispatcher {
         }),
         onSuccess,
         onSkipped,
-        successValidator: observeOnly
-          ? async (stdout) => {
-            const validation = validateCompletionFollowupWakeSuccess(stdout, routedReply, submittedRunId, true);
-            const result = parseWakeResult(stdout);
-            return recordAmbiguity(validation.outcome !== "success" && result
-              && ["timeout", "pending"].includes(String(result.status))
-              ? await observeRun(submittedRunId) : validation);
+        successValidator: async (stdout) => {
+          const acknowledgement = parseWakeResult(stdout);
+          if (!acknowledgement || typeof acknowledgement.runId !== "string"
+            || !acknowledgement.runId.trim()
+            || acknowledgement.runId !== submittedRunId
+            || typeof acknowledgement.status !== "string"
+            || !["started", "in_flight", "queued", "ok", "accepted"].includes(acknowledgement.status)) {
+            return { outcome: "ambiguous", reason: "wake admission could not be confirmed" };
           }
-          : async (stdout) => {
-            const acknowledgement = parseWakeResult(stdout);
-            if (!acknowledgement || typeof acknowledgement.runId !== "string"
-              || !acknowledgement.runId.trim()
-              || acknowledgement.runId !== submittedRunId
-              || !["started", "in_flight", "queued", "ok", "accepted"].includes(String(acknowledgement.status))) {
-              return { outcome: "ambiguous", reason: "wake admission could not be confirmed" };
-            }
-            if (!successValidator) return { outcome: "success" };
-            return recordAmbiguity(await observeRun(acknowledgement.runId));
-          },
+          if (!successValidator) return { outcome: "success" };
+          return recordAmbiguity(await observeRun(acknowledgement.runId));
+        },
         onAmbiguousResult: (reason) => onAmbiguous(ambiguityReason, reason ?? pendingReason),
-        ...(!observeOnly ? {
-          trackSendPolicyRefusal: Boolean(successValidator),
-          onAdmissionRejected: () => wakeHooks?.onWakeAdmissionRejected?.(submittedRunId),
-          onRefusedBeforeAdmission: (reason: CompletionWakePendingReason) => {
-            pendingReason = reason;
-            ambiguityReason = "completion wake was refused before admission";
-            wakeHooks?.onWakeRefusedBeforeAdmission?.(submittedRunId, reason);
-          },
-          // Journal the same identity as submitted again before each resend.
-          // The refusal no longer describes the resend: its outcome is new.
-          beforeResubmit: () => {
-            pendingReason = undefined;
-            ambiguityReason = "wake delivery remains unconfirmed";
-            return wakeHooks?.onWakeAdmitted?.(submittedRunId, routedReply, text);
-          },
-        } : {}),
+        trackSendPolicyRefusal: Boolean(successValidator),
+        onAdmissionRejected: () => wakeHooks?.onWakeAdmissionRejected?.(submittedRunId),
+        onRefusedBeforeAdmission: (reason: CompletionWakePendingReason) => {
+          pendingReason = reason;
+          ambiguityReason = "completion wake was refused before admission";
+          wakeHooks?.onWakeRefusedBeforeAdmission?.(submittedRunId, reason);
+        },
+        // Journal the same identity as submitted again before each resend.
+        // The refusal no longer describes the resend: its outcome is new.
+        beforeResubmit: () => {
+          pendingReason = undefined;
+          ambiguityReason = "wake delivery remains unconfirmed";
+          return wakeHooks?.onWakeAdmitted?.(submittedRunId, routedReply, text);
+        },
         shouldContinue,
         onFinalFailure: () => {
           if (shouldContinue?.() === false) return;
-          if (observeOnly) {
-            onAmbiguous("admitted completion wake could not be observed");
-            return;
-          }
           if (successValidator) {
             // Keep the proven-unsubmitted journal retryable. A heartbeat would
             // create an untracked run that could deliver before that retry.
@@ -452,10 +458,6 @@ export class WakeDispatcher {
         },
       },
     );
-    if (observeOnly) {
-      dispatch();
-      return;
-    }
     // The host uses idempotencyKey as runId. Retain it before submission so
     // a lost acknowledgement or process restart never creates a fresh turn.
     void Promise.resolve().then(() => wakeHooks?.onWakeAdmitted?.(submittedRunId, routedReply, text)).then(
