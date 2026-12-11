@@ -7,9 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [6.0.7] - 2026-12-11
+
 ### Fixed
 
 - Treat a completion wake that OpenClaw refuses with a structured Gateway SDK error with the exact code `INVALID_REQUEST` and the exact message `send blocked by session policy` (`session.sendPolicy` denies the session key) as not submitted. CLI outcomes stay unknown, as does the same text under another code. Other wakes, such as plan approvals, keep their old handling. OCA does not resend it in the same Gateway lifetime or queue a fallback, journals it as unsubmitted, and keeps the follow-up pending with the typed reason `send_policy_denied` until the next Gateway start. Before, the wake stayed in an unknown state without a reason.
+
+### Verification and compatibility
+
+- No configuration migration or compatibility-floor change. Restart the Gateway after upgrading the plugin.
 
 ## [6.0.6] - 2026-12-09
 
