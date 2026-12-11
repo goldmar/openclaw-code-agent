@@ -56,6 +56,12 @@ type ExecuteOptions = {
   /** Awaited before each such retry, for example to journal the identity again. */
   beforeResubmit?: () => void | Promise<void>;
   onFinalFailure?: () => void;
+  /**
+   * The caller tracks this send as a completion wake with a persisted identity,
+   * so a send-policy refusal is journaled as not submitted instead of falling
+   * back to another delivery path. Other wakes keep their old failure handling.
+   */
+  trackSendPolicyRefusal?: boolean;
   successValidator?: (stdout: string) => DispatchSuccessValidationResult | Promise<DispatchSuccessValidationResult>;
   shouldContinue?: () => boolean;
   terminalOnFailure?: boolean;
@@ -333,7 +339,8 @@ export class WakeDeliveryExecutor {
           this.retryBindingRefusal(args, opts, attempt, elapsedMs, `${errorMessage(err)}${stderrSuffix}`, onSettled);
           return;
         }
-        if (opts.target === "chat.send" && opts.gatewayRpc && isSessionSendPolicyRefusal(err)) {
+        if (opts.target === "chat.send" && opts.gatewayRpc && opts.trackSendPolicyRefusal === true
+          && isSessionSendPolicyRefusal(err)) {
           // Definite and pre-admission: no run exists, so a resend cannot help
           // within this Gateway lifetime. Keep the wake pending, typed and unsubmitted.
           const reason: CompletionWakePendingReason = "send_policy_denied";

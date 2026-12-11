@@ -2825,7 +2825,32 @@ describe("WakeDispatcher", () => {
       assert.equal(calls.some((call) => call.kind === "system-event"), false);
       assert.deepEqual(heartbeats, []);
       assert.match(formatStats(computeSessionMetrics([persisted], []), 0, []), /send_policy_denied: 1/);
+
+      // A repeat dispatch in the same Gateway lifetime sends nothing.
+      service.recoverAdmittedCompletionWakes([persisted]);
+      service.dispatch(persisted, {
+        label: "completion-wake-recovery", completionWakeSummaryRequired: true,
+        completionWakeOutcomeKey: persisted.completionWakeOutcomeKey, completionSummary: persisted.completionWakeSummaryFact,
+        wakeMessage: "Observe the previously admitted completion follow-up.", notifyUser: "never",
+      });
+      await new Promise((resolve) => originalSetTimeout(resolve, 50));
+      assert.equal(calls.length, 1, "no resend in the same lifetime");
+      assert.equal(persisted.completionWakeSubmissionState, "not_submitted");
       service.dispose();
+
+      // A fresh Gateway start retries once with the saved run ID.
+      calls = [];
+      wakeDeliveryExecutorInternals.callGatewayFromCli = fakeGatewayCall;
+      const restarted = new SessionNotificationService(createDispatcher(),
+        (_ref, patch) => { Object.assign(persisted, patch); },
+        { getPersistedSession: () => persisted });
+      restarted.recoverAdmittedCompletionWakes([persisted]);
+      await waitFor(() => Boolean(persisted.completionWakeSucceededAt), "retried after restart");
+      const resent = calls.filter((call) => call.kind === "chat-send");
+      assert.equal(resent.length, 1);
+      assert.equal((resent[0] as ChatSendCall).params.idempotencyKey, "run-policy-denied");
+      assert.equal(persisted.completionWakePendingReason, undefined);
+      restarted.dispose();
 
       calls = [];
       refuseChatSends(Number.POSITIVE_INFINITY, sendPolicyError);
@@ -2846,6 +2871,25 @@ describe("WakeDispatcher", () => {
       assert.equal(calls.filter((call) => call.kind === "chat-send").length, 1);
       assert.equal(calls.some((call) => call.kind === "system-event"), false);
       direct.dispose();
+    });
+
+    it("leaves a non-completion wake on its old failure path after a send-policy refusal", async () => {
+      refuseChatSends(Number.POSITIVE_INFINITY, sendPolicyError);
+      const dispatcher = createDispatcher();
+      const ambiguous: Array<string | undefined> = [];
+      const refused: string[] = [];
+      dispatcher.dispatchSessionNotification({ id: "policy-plan", route: buildRoute() } as any, {
+        label: "plan-approval", wakeMessage: "Plan approved.", notifyUser: "never",
+        hooks: {
+          onWakeRefusedBeforeAdmission: (runId) => { refused.push(runId); },
+          onWakeAmbiguous: (_reason, pendingReason) => { ambiguous.push(pendingReason); },
+        },
+      });
+      await new Promise((resolve) => originalSetTimeout(resolve, 150));
+      assert.deepEqual(refused, [], "not treated as a refused completion wake");
+      assert.deepEqual(calls.map((call) => call.kind), ["chat-send"], "one send, no fallback system event");
+      assert.deepEqual(heartbeats, []);
+      dispatcher.dispose();
     });
 
     it("keeps the send-policy text unknown on the CLI path and under another code", async () => {
