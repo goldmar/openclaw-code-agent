@@ -2002,18 +2002,21 @@ describe("WakeDispatcher", () => {
   });
 
   it("does not resend a completion when terminal delivery or acknowledgement is unproven", async () => {
-    for (const response of ["private", "wrong-run", "malformed-ack"]) {
+    for (const response of ["private", "wrong-run", "malformed-ack", "array-ack"]) {
       calls = [];
       chatSendStdout = response === "malformed-ack" ? "Gateway call: chat.send\n{}" : undefined;
+      if (response === "array-ack") chatSendStdout = JSON.stringify({ runId: "ack-run", status: ["started"] });
       agentWaitReply = (runId) => JSON.stringify({ runId, status: "ok", terminalReply: { disposition: "visible", text: "Private final" }, ...(response === "wrong-run" ? { terminalReceipt: { runId: "other", sourceReplyDelivered: true } } : {}) });
       const dispatcher = createDispatcher();
       let ambiguous = 0;
       let succeeded = 0;
       dispatcher.dispatchSessionNotification({ id: response, route: buildRoute() } as any, {
         label: "completed", wakeMessage: ROUTED_REPLY_RULE, notifyUser: "never", completionWakeSummaryRequired: true,
+        idempotencyKey: "ack-run",
         hooks: { onWakeAmbiguous: () => { ambiguous += 1; }, onWakeSucceeded: () => { succeeded += 1; } },
       });
       await waitFor(() => ambiguous === 1, response);
+      if (response === "array-ack") assert.equal(calls.length, 1);
       assert.equal(succeeded, 0);
       assert.equal(calls.filter((call) => call.kind === "chat-send").length, 1);
       assert.equal(calls.some((call) => call.kind === "system-event"), false);
@@ -2021,12 +2024,16 @@ describe("WakeDispatcher", () => {
     }
   });
 
-  it("reobserves pending host results without submitting a fresh completion turn", async () => {
+  function fastForwardObservationDelays(): void {
     global.setTimeout = (((fn: (...args: any[]) => void, delay?: number) => {
       if (delay !== 2000) return originalSetTimeout(fn, delay);
       queueMicrotask(() => fn());
       return { unref() { return this; } } as any;
     }) as typeof setTimeout);
+  }
+
+  it("reobserves pending host results without submitting a fresh completion turn", async () => {
+    fastForwardObservationDelays();
     let observations = 0;
     agentWaitReply = (runId) => JSON.stringify(++observations < 3
       ? { runId, status: observations === 1 ? "pending" : "timeout" }
@@ -2569,6 +2576,107 @@ describe("WakeDispatcher", () => {
         terminalReceipt: { runId: "r1", sourceReplyDelivered: true } }), true, "r1", true), { outcome: "success" });
       for (const status of ["error", "timeout"]) {
         assert.equal((validateCompletionFollowupWakeSuccess(JSON.stringify({ runId: "r1", status }), true, "r1", true) as { pendingReason?: string }).pendingReason, undefined);
+      }
+    });
+
+    it("retries only reads when recovery loses the CLI connection before a matching receipt", async () => {
+      fastForwardObservationDelays();
+      rules = [{ match: (call) => call.kind === "agent-wait", outcome: "failed", error: "Gateway closed" }];
+      const persisted = recoverableRow("disconnect", { completionWakeSubmissionState: "unknown" });
+      const service = new SessionNotificationService(createDispatcher(),
+        (_ref, patch) => { Object.assign(persisted, patch); },
+        { getPersistedSession: () => persisted });
+      service.recoverAdmittedCompletionWakes([persisted]);
+      await waitFor(() => Boolean(persisted.completionWakeSucceededAt), "receipt after reconnect");
+      assert.equal(calls.length, 2);
+      assert.ok(calls.every((call) => call.kind === "agent-wait" && call.params.runId === "run-disconnect"));
+      assert.deepEqual(heartbeats, []);
+      service.dispose();
+    });
+
+    for (const response of ["timeout", "pending", "disconnect"]) {
+      it(`keeps recovery pending after four ${response} reads and accepts later proof`, async () => {
+        fastForwardObservationDelays();
+        if (response === "disconnect") {
+          rules = [{ match: (call) => call.kind === "agent-wait", outcome: "failed", once: false }];
+        } else {
+          agentWaitReply = (runId) => JSON.stringify(response === "pending"
+            ? { runId, status: "pending", timeoutPhase: "queue", providerStarted: false }
+            : { runId, status: "timeout" });
+        }
+        const persisted = recoverableRow("interrupted", { completionWakeSubmissionState: "unknown" });
+        const service = new SessionNotificationService(createDispatcher(),
+          (_ref, patch) => { Object.assign(persisted, patch); },
+          { getPersistedSession: () => persisted });
+        service.recoverAdmittedCompletionWakes([persisted]);
+        await waitFor(() => persisted.completionWakePendingReason === "recovery_wait_exhausted", "bounded recovery");
+        assert.equal(calls.length, 4);
+        assert.equal(persisted.completionWakeSummaryRequired, true);
+        assert.equal(persisted.completionWakeSubmissionState, "unknown");
+        assert.equal(persisted.deliveryState, "wake_pending");
+        assert.equal(persisted.completionWakeSucceededAt, undefined);
+        assert.match(formatStats(computeSessionMetrics([persisted], []), 0, []), /recovery_wait_exhausted: 1/);
+        service.dispose();
+
+        rules = [];
+        agentWaitReply = undefined;
+        const later = new SessionNotificationService(createDispatcher(),
+          (_ref, patch) => { Object.assign(persisted, patch); },
+          { getPersistedSession: () => persisted });
+        later.recoverAdmittedCompletionWakes([persisted]);
+        await waitFor(() => Boolean(persisted.completionWakeSucceededAt), "later receipt");
+        assert.equal(persisted.completionWakePendingReason, undefined);
+        assert.equal(calls.length, 5);
+        assert.ok(calls.every((call) => call.kind === "agent-wait" && call.params.runId === "run-interrupted"));
+        assert.deepEqual(heartbeats, []);
+        later.dispose();
+      });
+    }
+
+    it("cancels a pending recovery read when the Gateway stops", async () => {
+      rules = [{ match: (call) => call.kind === "agent-wait", outcome: "failed" }];
+      const dispatcher = createDispatcher();
+      const outcomes: string[] = [];
+      dispatcher.dispatchSessionNotification({ id: "stop", route: buildRoute() } as any, {
+        label: "completed", wakeMessage: ROUTED_REPLY_RULE, notifyUser: "never",
+        completionWakeSummaryRequired: true, admittedWakeRunId: "saved",
+        hooks: {
+          onWakeAmbiguous: () => { outcomes.push("ambiguous"); },
+          onWakeSucceeded: () => { outcomes.push("success"); },
+        },
+      });
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      dispatcher.dispose();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      assert.deepEqual(outcomes, []);
+      assert.deepEqual(calls.map((call) => call.kind), ["agent-wait"]);
+      assert.deepEqual(heartbeats, []);
+    });
+
+    it("stops recovery on a mismatched run or malformed status without taking delivery credit", async () => {
+      fastForwardObservationDelays();
+      for (const result of [
+        { runId: "other", status: "timeout" },
+        { runId: "other", status: "pending" },
+        { runId: "saved", status: ["ok"], terminalReceipt: { runId: "saved", sourceReplyDelivered: true } },
+      ]) {
+        calls = [];
+        agentWaitReply = () => JSON.stringify(result);
+        const dispatcher = createDispatcher();
+        const outcomes: string[] = [];
+        dispatcher.dispatchSessionNotification({ id: "mismatch", route: buildRoute() } as any, {
+          label: "completed", wakeMessage: ROUTED_REPLY_RULE, notifyUser: "never",
+          completionWakeSummaryRequired: true, admittedWakeRunId: "saved",
+          hooks: {
+            onWakeAmbiguous: (_reason, pendingReason) => { outcomes.push(pendingReason ?? "unknown"); },
+            onWakeSucceeded: () => { outcomes.push("success"); },
+          },
+        });
+        await waitFor(() => outcomes.length > 0, "mismatched observation");
+        assert.deepEqual(outcomes, ["unknown"]);
+        assert.deepEqual(calls.map((call) => call.kind), ["agent-wait"]);
+        assert.deepEqual(heartbeats, []);
+        dispatcher.dispose();
       }
     });
 

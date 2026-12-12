@@ -203,6 +203,7 @@ export function formatSessionListing(session: SessionListRenderable, options: { 
 
 const PENDING_COMPLETION_WAKE_HINTS: Record<CompletionWakePendingReason, string> = {
   restored_without_receipt: "restored after a Gateway restart without a delivery receipt; check the chat",
+  recovery_wait_exhausted: "could not confirm delivery after restart. Check the chat before taking action",
   binding_adapter_unavailable: "channel binding was not ready; retried on the next Gateway start",
   send_policy_denied: "blocked by the session send policy; retried on the next Gateway start",
 };

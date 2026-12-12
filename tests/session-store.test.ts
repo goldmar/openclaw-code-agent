@@ -391,6 +391,25 @@ describe("SessionStore persisted compatibility", () => {
     assert.equal(store.getPersistedSession("fast-mode")?.fastMode, true);
   });
 
+  it("retains exhausted recovery reads without making the run retryable for submission", (t) => {
+    const dir = mkdtempSync(join(tmpdir(), "openclaw-store-recovery-"));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const indexPath = join(dir, "sessions.json");
+    writeStore(indexPath, [{
+      sessionId: "interrupted", harnessSessionId: "h-interrupted", harness: "codex",
+      backendRef: { kind: "codex-app-server", conversationId: "thread-interrupted" },
+      name: "interrupted", prompt: "task", workdir: "/tmp", status: "completed", costUsd: 0,
+      completionWakeSummaryRequired: true, completionWakeRunId: "saved",
+      completionWakeOutcomeKey: "terminal:interrupted", completionWakeSubmissionState: "unknown",
+      completionWakePendingReason: "recovery_wait_exhausted",
+    }]);
+    const store = new SessionStore({ env: { OPENCLAW_CODE_AGENT_SESSIONS_PATH: indexPath } });
+    const row = store.getPersistedSession("interrupted");
+    assert.equal(row?.completionWakePendingReason, "recovery_wait_exhausted");
+    assert.equal(row?.completionWakeSubmissionState, "unknown");
+    assert.equal(row?.completionWakeRunId, "saved");
+  });
+
   it("keeps completion summary repair pending on restore when old success records conflict", () => {
     const dir = mkdtempSync(join(tmpdir(), "openclaw-store-completion-wake-"));
     const indexPath = join(dir, "sessions.json");
