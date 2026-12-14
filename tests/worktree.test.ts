@@ -114,9 +114,7 @@ describe("formatWorktreeOutcomeLine", () => {
       insertions: 2,
       deletions: 0,
     });
-    assert.ok(result.includes("PR opened"));
-    assert.ok(result.includes("https://github.com/myorg/myrepo/pull/42"));
-    assert.ok(result.includes("(1 file, "));
+    assert.equal(result, "ℹ️ PR opened: https://github.com/myorg/myrepo/pull/42 (1 file, +2/-0)");
     const { formatCount } = await import("../src/format.js");
     assert.equal(formatCount(1, "file"), "1 file");
     assert.equal(formatCount(0, "commit"), "0 commits");
