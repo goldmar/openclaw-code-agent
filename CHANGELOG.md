@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [6.0.9] - 2026-12-14
+
+### Fixed
+
+- Recover a completion wake after a Gateway restart when OpenClaw resumes it under a new run ID. OCA links the runs in the same session and requires a matching Telegram delivery receipt before it clears the pending wake.
+
+### Upgrade notes
+
+- Approve the plugin's conversation read capability during installation. OpenClaw requires it for the hook that links resumed runs. OCA uses the restart metadata and ignores conversation and prompt text. Restart the Gateway after installation.
+
 ## [6.0.8] - 2026-12-11
 
 ### Fixed
