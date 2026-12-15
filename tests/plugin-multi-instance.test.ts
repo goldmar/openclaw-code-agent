@@ -118,6 +118,28 @@ describe("one OCA runtime per Gateway process", () => {
     for (const host of hosts.splice(0)) rmSync(host.stateDir, { recursive: true, force: true });
   });
 
+  it("links a restart seen by a prepared registry to the active service before gateway_start", async () => {
+    const active = await loadPluginCopy("restart-active");
+    const prepared = await loadPluginCopy("restart-prepared");
+    const owner = createPluginHost("owner");
+    const observer = createPluginHost("observer");
+    active.index.register(owner.api);
+    prepared.index.register(observer.api);
+    try {
+      await startService(owner);
+      const ctx = { sessionId: "session", sessionKey: "key", runId: "resumed" };
+      const route = { channel: "telegram", accountId: "fixture", target: "group", threadId: "2" };
+      await observer.restartHooks.prompt!({ prompt: "", messages: [] }, { ...ctx,
+        inputProvenance: { kind: "internal_system", sourceTool: "restart", runId: "original" } });
+      await observer.restartHooks.tool!({ toolName: "message", runId: ctx.runId,
+        params: { ...route, action: "send", final: true } }, { ...ctx, toolName: "message" });
+      const wakes = active.singletons.sessionManager.restartWakes;
+      assert.equal(wakes.candidate("original", { ...route, sessionKey: ctx.sessionKey })?.runId, ctx.runId);
+    } finally {
+      await stopAll(observer, owner);
+    }
+  });
+
   for (const choice of ["No PR", "Manual"] as const) {
     it(`resolves a repo-policy "${choice}" button minted by the tool registry from the callback registry`, async () => {
       const a = await loadPluginCopy(`a-${choice === "No PR" ? "nopr" : "manual"}`);

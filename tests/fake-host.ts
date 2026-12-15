@@ -35,6 +35,10 @@ import type { PluginRuntime } from "../src/runtime-store";
 type Api = OpenClawPluginApi;
 declare const hookRegistrar: Api["on"];
 type GatewayStartHandler = Parameters<typeof hookRegistrar<"gateway_start">>[1];
+type RestartHooks = {
+  prompt?: Parameters<typeof hookRegistrar<"before_prompt_build">>[1];
+  tool?: Parameters<typeof hookRegistrar<"after_tool_call">>[1];
+};
 export type ToolRegistration = { tool: Parameters<Api["registerTool"]>[0]; options?: Parameters<Api["registerTool"]>[1] };
 export type CommandDefinition = Parameters<Api["registerCommand"]>[0];
 export type CommandContext = Parameters<CommandDefinition["handler"]>[0];
@@ -103,6 +107,7 @@ export type FakeHost = {
   commands: CommandDefinition[];
   services: ServiceDefinition[];
   gatewayStartHooks: GatewayStartHandler[];
+  restartHooks: RestartHooks;
   interactiveHandlers: InteractiveRegistration[];
   disposers: Array<() => void | Promise<void>>;
   /** Replace the scripted `runtime.llm.complete` replies. */
@@ -159,6 +164,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
   const tools: ToolRegistration[] = [];
   const commands: CommandDefinition[] = [];
   const services: ServiceDefinition[] = [];
+  const restartHooks: RestartHooks = {};
   const gatewayStartHooks: GatewayStartHandler[] = [];
   const interactiveHandlers: InteractiveRegistration[] = [];
   const disposers: Array<() => void | Promise<void>> = [];
@@ -260,6 +266,8 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
       services.push(service);
     },
     on: (hookName, handler) => {
+      if (hookName === "before_prompt_build") { restartHooks.prompt = handler as RestartHooks["prompt"]; return; }
+      if (hookName === "after_tool_call") { restartHooks.tool = handler as RestartHooks["tool"]; return; }
       if (hookName !== "gateway_start") throw new Error(`fake host: unsupported hook ${hookName}`);
       gatewayStartHooks.push(handler as GatewayStartHandler);
     },
@@ -296,6 +304,7 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
     commands,
     services,
     gatewayStartHooks,
+    restartHooks,
     interactiveHandlers,
     disposers,
     setLlmReplies(replies) {

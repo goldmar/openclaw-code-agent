@@ -1,4 +1,5 @@
 import { randomUUID } from "crypto";
+import { RestartWakes } from "./restart-wakes";
 import type { Session } from "./session";
 import type { NotificationButton } from "./session-interactions";
 import type { CompletionSummaryFact } from "./completion-summary-coordinator";
@@ -183,6 +184,7 @@ export interface WakeDispatcherOptions {
 }
 
 export class WakeDispatcher {
+  readonly restartWakes = new RestartWakes();
   readonly statusCards = new StatusCards();
   private readonly routes = new WakeRouteResolver();
   private readonly transport: WakeTransport;
@@ -307,16 +309,26 @@ export class WakeDispatcher {
         if (this.disposed || this.stopping || shouldContinue?.() === false) {
           return { outcome: "ambiguous", reason: "completion wake observation interrupted" };
         }
+        // Read the original first. Only a host-linked restart and a final send
+        // to the saved topic can select a different receipt within this budget.
+        const resumed = observeOnly && routedReply && observation > 0
+          ? this.restartWakes.candidate(runId, route) : undefined;
+        const expected = resumed?.runId ?? runId;
         let stdout: string;
         try {
-          stdout = await this.executor.request(this.transport.buildAgentWaitArgs(runId));
+          stdout = await this.executor.request(this.transport.buildAgentWaitArgs(expected));
         } catch {
           if (observeOnly) continue;
           return { outcome: "ambiguous", reason: "completion wake terminal observation failed" };
         }
-        const validation = validateCompletionFollowupWakeSuccess(stdout, routedReply, runId, observeOnly);
+        const validation = validateCompletionFollowupWakeSuccess(stdout, routedReply, expected, observeOnly && !resumed);
         const result = parseWakeResult(stdout);
-        if (validation.outcome === "success" || result?.runId !== runId
+        if (resumed && validation.outcome === "success" &&
+          (asRecord(result?.terminalReceipt)?.sessionId !== resumed.sessionId ||
+            this.restartWakes.candidate(runId, route) !== resumed)) {
+          return { outcome: "ambiguous", reason: "restart delivery no longer matches the saved wake" };
+        }
+        if (validation.outcome === "success" || result?.runId !== expected
           || (result.status !== "timeout" && result.status !== "pending")) {
           return validation;
         }
