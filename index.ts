@@ -432,6 +432,15 @@ export function register(api: OpenClawPluginApi): void {
   registerAgentStatusCommand(commandApi);
   registerGoalCommand(commandApi);
 
+  // Prepared agent registries can differ from the one running the service.
+  // Observe host metadata only. Never read the prompt or the tool's message.
+  const restartWakes = () => {
+    const runtime = getSharedRuntime<CodeAgentServices>();
+    return !retired && runtime?.buildId === BUILD_ID ? runtime.services.sm.restartWakes : undefined;
+  };
+  api.on("before_prompt_build", (_event, ctx) => { restartWakes()?.prompt(ctx); });
+  api.on("after_tool_call", (event, ctx) => { restartWakes()?.tool(event, ctx); }, { matcher: ["message"] });
+
   // Service
   // Services start while chat.send and agent.wait remain startup-locked. The
   // public ready hook runs after RPC admission opens; its lifetime signal also

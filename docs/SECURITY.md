@@ -18,6 +18,12 @@ Session-reference diagnostics return a status and recovery guidance without cand
 
 The package declares OpenClaw install metadata in `package.json` and dangerous configuration flags in `openclaw.plugin.json`, so review tools can identify it as an executable, high-trust developer automation plugin rather than an instruction-only helper.
 
+## Conversation access for restart recovery
+
+OpenClaw gates the `before_prompt_build` hook for external plugins. The manifest requests `contracts.conversationAccess: ["read"]`. This permission exposes raw conversation data to the plugin. Review it when installing or updating. A path load outside an approved install needs an explicit `plugins.entries.openclaw-code-agent.hooks.allowConversationAccess` grant. OCA never sets it.
+
+The hook ignores the prompt and messages. It uses the host's restart provenance and run and session identifiers. The tool hook checks delivery metadata and ignores message text. If either hook is unavailable, OCA cannot link a new run. An uncertain wake stays pending without a resend.
+
 ## Operator-required goal checks
 
 `requiredGoalVerifierCommands` optionally fixes the complete ordered suite for OCA goal success, including Ralph mode. Callers cannot choose a subset or weaker command, bypass it through confirmation, or detach a nonfork goal-session resume from its owning goal. Existing bound tasks keep their original checks if the setting is removed; incompatible policy changes deny further OCA-controlled work. These rules hold while a goal is active. Once a goal has ended or its record is missing, a later explicit action on its session (reply, plan decision, question answer, thread action or resume) continues it as an ordinary session that cannot restart the goal or mark it succeeded; goal work already in flight that discovers the change is still rejected. Terminal historical evidence is preserved. Policy reload cannot undo a command or agent turn already started.

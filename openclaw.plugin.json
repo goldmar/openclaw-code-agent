@@ -4,6 +4,7 @@
   "description": "Multi-session coding-agent orchestration from OpenClaw chat",
   "version": "6.0.8",
   "contracts": {
+    "conversationAccess": ["read"],
     "tools": [
       "agent_launch",
       "agent_sessions",

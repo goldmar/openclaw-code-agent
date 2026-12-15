@@ -364,6 +364,8 @@ export class SessionManager {
     this.ready = Promise.resolve();
   }
 
+  get restartWakes() { return this.wakeDispatcher.restartWakes; }
+
   /** Called only after the host opens Gateway RPC admission. */
   recoverCompletionWakes(): void {
     if (this.shuttingDown || this.completionWakeRecoveryStarted) return;

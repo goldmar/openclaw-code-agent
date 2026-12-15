@@ -2579,6 +2579,77 @@ describe("WakeDispatcher", () => {
       }
     });
 
+    it("confirms a restart only from the resumed run's own source delivery receipt", async () => {
+      fastForwardObservationDelays();
+      const persisted = recoverableRow("resume", { completionWakeSubmissionState: "unknown" });
+      const dispatcher = createDispatcher();
+      const service = new SessionNotificationService(dispatcher,
+        (_ref, patch) => { Object.assign(persisted, patch); }, { getPersistedSession: () => persisted });
+      const { sessionKey, accountId, target, threadId } = persisted.route!;
+      const ctx = { runId: "continued", sessionId: "owner", sessionKey };
+      agentWaitReply = (runId) => {
+        if (runId === "continued") return JSON.stringify({ runId, status: "ok",
+          terminalReceipt: { runId, sessionId: ctx.sessionId, sourceReplyDelivered: true } });
+        dispatcher.restartWakes.prompt({ ...ctx,
+          inputProvenance: { kind: "internal_system", sourceTool: "restart", runId } });
+        dispatcher.restartWakes.tool({ toolName: "message", runId: ctx.runId,
+          params: { action: "send", final: true, channel: "telegram", accountId, target, threadId } }, ctx);
+        return JSON.stringify({ runId, status: "timeout" });
+      };
+      service.recoverAdmittedCompletionWakes([persisted]);
+      await waitFor(() => Boolean(persisted.completionWakeSucceededAt || persisted.completionWakePendingReason), "restart");
+      assert.equal(persisted.completionWakeSummaryRequired, undefined);
+      assert.ok(persisted.completionWakeSucceededAt);
+      assert.equal(persisted.completionWakeRunId, "run-resume");
+      assert.deepEqual(calls.map(c => [c.kind, c.kind === "agent-wait" && c.params.runId]), [["agent-wait", "run-resume"], ["agent-wait", "continued"]]);
+      assert.deepEqual(heartbeats, []);
+      service.dispose();
+    });
+
+    for (const mismatch of ["source", "session", "account", "target", "topic", "progress", "duplicate",
+      "wrong receipt", "wrong session", "no receipt", "not delivered", "second send during wait"]) {
+      it(`keeps the original wake pending on restart with ${mismatch}`, async () => {
+        fastForwardObservationDelays();
+        const row = recoverableRow("guard", { completionWakeSubmissionState: "unknown" });
+        const dispatcher = createDispatcher();
+        let settled = false;
+        const service = new SessionNotificationService(dispatcher, (_ref, patch) => {
+          Object.assign(row, patch);
+          if ("completionWakePendingReason" in patch && !("completionWakeIssuedAt" in patch)) settled = true;
+        }, { getPersistedSession: () => row });
+        const { sessionKey, accountId, target, threadId } = row.route!;
+        const ctx = { runId: "resumed", sessionId: "owner", sessionKey };
+        dispatcher.restartWakes.prompt({ ...ctx, inputProvenance: { kind: "internal_system",
+          sourceTool: mismatch === "source" ? "cron" : "restart", runId: row.completionWakeRunId } });
+        const send = () => dispatcher.restartWakes.tool({ toolName: "message", runId: ctx.runId,
+          params: { action: "send", final: mismatch !== "progress", channel: "telegram",
+            accountId: mismatch === "account" ? "other" : accountId,
+            target: mismatch === "target" ? "other" : target,
+            threadId: mismatch === "topic" ? "other" : threadId } },
+        { ...ctx, sessionId: mismatch === "session" ? "other" : ctx.sessionId });
+        send();
+        if (mismatch === "duplicate") send();
+        agentWaitReply = (runId) => {
+          if (runId !== ctx.runId) return JSON.stringify({ runId, status: "timeout" });
+          if (mismatch === "second send during wait") send();
+          return JSON.stringify({ runId, status: "ok", terminalReceipt: mismatch === "no receipt" ? undefined : {
+            runId: mismatch === "wrong receipt" ? "other" : runId,
+            sessionId: mismatch === "wrong session" ? "other" : ctx.sessionId,
+            sourceReplyDelivered: mismatch !== "not delivered",
+          } });
+        };
+        service.recoverAdmittedCompletionWakes([row]);
+        await waitFor(() => settled, "restart decision");
+        assert.equal(row.deliveryState, "wake_pending");
+        assert.equal(row.completionWakeSummaryRequired, true);
+        assert.equal(row.completionWakeSucceededAt, undefined);
+        assert.equal(row.completionWakeRunId, "run-guard");
+        assert.ok(calls.every(c => c.kind === "agent-wait"));
+        assert.equal(calls.length, mismatch.startsWith("wrong") || ["no receipt", "not delivered", "second send during wait"].includes(mismatch) ? 2 : 4);
+        service.dispose();
+      });
+    }
+
     it("retries only reads when recovery loses the CLI connection before a matching receipt", async () => {
       fastForwardObservationDelays();
       rules = [{ match: (call) => call.kind === "agent-wait", outcome: "failed", error: "Gateway closed" }];
