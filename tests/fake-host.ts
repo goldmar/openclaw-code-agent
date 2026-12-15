@@ -77,6 +77,8 @@ export type LogEntry = { level: "debug" | "info" | "warn" | "error"; bindings: R
 export type SystemEventCall = { text: string; options: SystemEventOptions };
 
 export type FakeHostOptions = {
+  /** Non-bundled prompt hooks need a reviewed grant on recent hosts. */
+  allowConversationAccess?: boolean;
   pluginConfig?: Record<string, unknown>;
   /** What `runtime.config.current()` and the service context `config` return. */
   config?: RuntimeConfigSnapshot;
@@ -266,7 +268,10 @@ export function createFakeHost(options: FakeHostOptions = {}): FakeHost {
       services.push(service);
     },
     on: (hookName, handler) => {
-      if (hookName === "before_prompt_build") { restartHooks.prompt = handler as RestartHooks["prompt"]; return; }
+      if (hookName === "before_prompt_build") {
+        if (options.allowConversationAccess) restartHooks.prompt = handler as RestartHooks["prompt"];
+        return;
+      }
       if (hookName === "after_tool_call") { restartHooks.tool = handler as RestartHooks["tool"]; return; }
       if (hookName !== "gateway_start") throw new Error(`fake host: unsupported hook ${hookName}`);
       gatewayStartHooks.push(handler as GatewayStartHandler);

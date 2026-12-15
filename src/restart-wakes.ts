@@ -1,4 +1,7 @@
+import { createLogger } from "./logger";
 import type { NotificationRoute } from "./wake-route-resolver";
+
+const log = createLogger("wake-dispatcher");
 
 type Run = { sessionKey?: string; sessionId?: string; runId?: string };
 type Prompt = Run & { inputProvenance?: { kind: string; sourceTool?: string; runId?: string } };
@@ -28,6 +31,7 @@ export class RestartWakes {
       return;
     }
     if (this.runs.size >= 64) this.runs.delete(this.runs.keys().next().value!);
+    log.debug("[WakeDispatcher] before_prompt_build linked an internal restart.");
     this.runs.set(runId, { original: source.runId, runId, sessionId, sessionKey, expires: Date.now() + 180_000 });
   }
 
@@ -43,6 +47,7 @@ export class RestartWakes {
       restart.ambiguous = true;
       return;
     }
+    log.debug("[WakeDispatcher] after_tool_call observed a final Telegram send on the linked run.");
     restart.send = { channel, target, accountId, threadId: String(threadId) };
   }
 

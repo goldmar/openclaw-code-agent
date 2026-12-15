@@ -2,7 +2,7 @@ import "./test-env";
 import { after, afterEach, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { appendFileSync, cpSync, mkdtempSync, rmSync } from "node:fs";
+import { appendFileSync, cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { pathToFileURL } from "node:url";
@@ -122,18 +122,25 @@ describe("one OCA runtime per Gateway process", () => {
     const active = await loadPluginCopy("restart-active");
     const prepared = await loadPluginCopy("restart-prepared");
     const owner = createPluginHost("owner");
-    const observer = createPluginHost("observer");
+    const manifest = JSON.parse(readFileSync(join(repoRoot, "openclaw.plugin.json"), "utf8"));
+    assert.deepEqual(manifest.contracts.conversationAccess, ["read"]);
+    const observer = createFakeHost({ allowConversationAccess: true });
+    hosts.push(observer);
     active.index.register(owner.api);
     prepared.index.register(observer.api);
     try {
       await startService(owner);
       const ctx = { sessionId: "session", sessionKey: "key", runId: "resumed" };
       const route = { channel: "telegram", accountId: "fixture", target: "group", threadId: "2" };
+      assert.equal(owner.restartHooks.prompt, undefined);
+      const wakes = active.singletons.sessionManager.restartWakes;
+      const send = { toolName: "message", runId: ctx.runId,
+        params: { ...route, action: "send", final: true } };
+      await owner.restartHooks.tool!(send, { ...ctx, toolName: "message" });
+      assert.equal(wakes.candidate("original", { ...route, sessionKey: ctx.sessionKey }), undefined);
       await observer.restartHooks.prompt!({ prompt: "", messages: [] }, { ...ctx,
         inputProvenance: { kind: "internal_system", sourceTool: "restart", runId: "original" } });
-      await observer.restartHooks.tool!({ toolName: "message", runId: ctx.runId,
-        params: { ...route, action: "send", final: true } }, { ...ctx, toolName: "message" });
-      const wakes = active.singletons.sessionManager.restartWakes;
+      await observer.restartHooks.tool!(send, { ...ctx, toolName: "message" });
       assert.equal(wakes.candidate("original", { ...route, sessionKey: ctx.sessionKey })?.runId, ctx.runId);
     } finally {
       await stopAll(observer, owner);
