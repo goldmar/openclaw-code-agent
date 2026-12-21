@@ -194,8 +194,8 @@ importers:
         specifier: 1.20.0
         version: 1.20.0(zod@4.6.7)
       '@hono/node-server':
-        specifier: 2.1.11
-        version: 2.1.11(hono@4.13.24)
+        specifier: 2.1.13
+        version: 2.1.13(hono@4.13.27)
       '@modelcontextprotocol/sdk':
         specifier: 1.32.2
         version: 1.32.2(zod@4.6.7)
@@ -206,8 +206,8 @@ importers:
         specifier: 3.1.9
         version: 3.1.9
       hono:
-        specifier: 4.13.24
-        version: 4.13.24
+        specifier: 4.13.27
+        version: 4.13.27
       ip-address:
         specifier: 10.7.7
         version: 10.7.7
@@ -564,6 +564,12 @@ packages:
 
   '@hono/node-server@2.1.11':
     resolution: {integrity: sha512-KzKz9vl4vvr1vgLHamj+g5uonbrj5NwAdO3yzOS6cd2HjALVeOgTgeZOyAzNxejbkfOOPIcvuf/Tg8l1pEFLog==}
+    engines: {node: '>=20'}
+    peerDependencies:
+      hono: 4.13.24
+
+  '@hono/node-server@2.1.13':
+    resolution: {integrity: sha512-/GunSCimhJKMmv3jREzs5qk1DlWxjETtyxlqsQBSEsG7LUUeVpD2VEwrDsCqU4jdedRodnhJpOHW/64iugnQiw==}
     engines: {node: '>=20'}
     peerDependencies:
       hono: 4.13.24
@@ -1379,12 +1385,6 @@ packages:
     resolution: {integrity: sha512-ge98qjkRK4IB7tL7Ju/6qmm5LHoH1eEMt5FNZrz3f4UIYhF28lggX20z3FaX1sgc67msLEn0N0BscOs29iuwyw==}
     engines: {node: '>=22'}
 
-  express-rate-limit@8.7.5:
-    resolution: {integrity: sha512-wi+v38cx2EqD0JnhE/e74o5tFqKWUOAPFJIgyEiqJ8v2MNpoOAA3kI2hXYOI+YM+HE5yqbdAlVxm2GqOIeYOgA==}
-    engines: {node: '>= 16'}
-    peerDependencies:
-      express: '>= 4.11'
-
   express-rate-limit@8.7.6:
     resolution: {integrity: sha512-dJhOEVq65pkGdDvM1sw/w8FbZTC+zvbfK53sW/7wXLnIaNw6p9lD9R5jz87T1XAyOKrxU8ICDlibW9VvlZ9p4Q==}
     engines: {node: '>= 16'}
@@ -1522,6 +1522,10 @@ packages:
 
   hono@4.13.24:
     resolution: {integrity: sha512-p981GJXImXdtToFBi2P9SiopUeDDqGiFYj/J29F0bNw9QiiTS/pyU5MwA2VhJCOdg0BD9rCamVrxVSv23PxPeg==}
+    engines: {node: '>=16.9.0'}
+
+  hono@4.13.27:
+    resolution: {integrity: sha512-5C6wX4P3eIpQpE7bLNu5ED904q9OrKPP4DkXBlu/PAW20332ttTi/bbZF9j5PC60g7jkSxe6BOzkB6XLciq2mQ==}
     engines: {node: '>=16.9.0'}
 
   hosted-git-info@10.1.1:
@@ -2554,6 +2558,10 @@ snapshots:
     dependencies:
       hono: 4.13.24
 
+  '@hono/node-server@2.1.13(hono@4.13.27)':
+    dependencies:
+      hono: 4.13.27
+
   '@jridgewell/gen-mapping@0.4.0-beta.0':
     dependencies:
       '@jridgewell/sourcemap-codec': 1.6.0
@@ -2678,7 +2686,7 @@ snapshots:
       eventsource: 3.0.7
       eventsource-parser: 3.1.1
       express: 5.2.1
-      express-rate-limit: 8.7.5(express@5.2.1)
+      express-rate-limit: 8.7.6(express@5.2.1)
       hono: 4.13.24
       jose: 6.2.12
       json-schema-typed: 8.0.2
@@ -3255,14 +3263,6 @@ snapshots:
       which-command: 0.1.0
       yoctocolors: 2.2.0
 
-  express-rate-limit@8.7.5(express@5.2.1):
-    dependencies:
-      debug: 4.4.3
-      express: 5.2.1
-      ip-address: 10.7.7
-    transitivePeerDependencies:
-      - supports-color
-
   express-rate-limit@8.7.6(express@5.2.1):
     dependencies:
       debug: 4.4.3
@@ -3452,6 +3452,8 @@ snapshots:
   highlight.js@11.12.0: {}
 
   hono@4.13.24: {}
+
+  hono@4.13.27: {}
 
   hosted-git-info@10.1.1:
     dependencies:
